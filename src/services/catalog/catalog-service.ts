@@ -258,7 +258,7 @@ async function loadHistory(lawId: string, signal: AbortSignal): Promise<History>
   try {
     raw = await get(`law_revisions/${encodeURIComponent(lawId)}`, {}, signal);
   } catch (error) {
-    if (error instanceof EgovError && error.code === '404004') {
+    if (error instanceof EgovError && (error.code === '404001' || error.code === '404004')) {
       return { found: false, guidance: 'Call jplaw_search_laws to find an available law ID.' };
     }
     throw error;

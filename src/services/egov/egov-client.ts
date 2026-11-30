@@ -1,6 +1,10 @@
-/** Fixed-origin JSON transport for the e-Gov Law API. */
+/**
+ * @fileoverview Fixed-origin JSON transport for the e-Gov Law API.
+ * @module services/egov/egov-client
+ */
 
 import { z } from '@cyanheads/mcp-ts-core';
+import { config } from '@cyanheads/mcp-ts-core/config';
 import {
   invalidParams,
   JsonRpcErrorCode,
@@ -26,6 +30,12 @@ const endpointPattern =
   /^(?:laws|keyword|(?:law_revisions|law_data)\/[0-9A-Z]{15}(?:_[0-9]{8}_[0-9A-Z]{15})?)$/;
 const rejectedQueryRecovery =
   'Call jplaw_list_reference with topic upstream_errors to check the reported code.';
+const repositoryUrl = 'https://github.com/cyanheads/japan-legislation-mcp-server';
+
+/** `name/version (+repo)` from the package metadata the framework config reads. A product token cannot carry the npm scope. */
+function userAgent(): string {
+  return `${config.pkg.name.replace(/^@[^/]+\//, '')}/${config.pkg.version} (+${repositoryUrl})`;
+}
 
 /** Domain responses that callers can interpret as empty results or missing elements. */
 export class EgovError extends Error {
@@ -110,7 +120,9 @@ function interpretErrorEnvelope(body: string, status: number, endpoint: string):
   const { code } = parsed.data;
   if (
     (status === 400 && code === '400021' && endpoint.startsWith('law_data/')) ||
-    (status === 404 && code === '404001' && endpoint === 'keyword') ||
+    (status === 404 &&
+      code === '404001' &&
+      (endpoint === 'keyword' || endpoint.startsWith('law_revisions/'))) ||
     (status === 404 && code === '404004' && /^(law_data|law_revisions)\//.test(endpoint))
   ) {
     throw new EgovError(code, status);
@@ -150,7 +162,7 @@ export async function get(
         const response = await fetch(url, {
           signal: fetchSignal,
           redirect: 'error',
-          headers: { accept: 'application/json' },
+          headers: { accept: 'application/json', 'user-agent': userAgent() },
         });
         fetchSignal.throwIfAborted();
         if (response.status === 400 || response.status === 404) {
