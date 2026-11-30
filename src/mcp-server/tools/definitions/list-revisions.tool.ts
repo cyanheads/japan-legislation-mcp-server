@@ -1,0 +1,143 @@
+/**
+ * @fileoverview List a Japanese national law's published and scheduled revisions.
+ * @module mcp-server/tools/definitions/list-revisions.tool
+ */
+
+import { tool, z } from '@cyanheads/mcp-ts-core';
+import { JsonRpcErrorCode } from '@cyanheads/mcp-ts-core/errors';
+
+import {
+  dateInRange,
+  optionalDate,
+  pageSchema,
+  paginate,
+} from '@/services/catalog/catalog-filters.js';
+import { resolve, revisions } from '@/services/catalog/catalog-service.js';
+import { coverageFloor, revisionStatuses } from '@/services/egov/reference.js';
+import { attribution, lawIdentitySchema, revisionRefSchema } from '@/services/egov/types.js';
+
+const filters = z.object({
+  enforcement_from: optionalDate.describe(
+    'Earliest actual or explicitly scheduled amendment enforcement date, inclusive.',
+  ),
+  enforcement_to: optionalDate.describe(
+    'Latest actual or explicitly scheduled amendment enforcement date, inclusive.',
+  ),
+  promulgation_from: optionalDate.describe('Earliest amendment promulgation date, inclusive.'),
+  promulgation_to: optionalDate.describe('Latest amendment promulgation date, inclusive.'),
+  statuses: z
+    .array(z.enum(revisionStatuses))
+    .optional()
+    .describe('Accept any listed revision status. Status is relative to the present.'),
+});
+
+/** Retrieve dated revisions and exact identifiers for subsequent text reads. */
+export const listRevisions = tool('jplaw_list_revisions', {
+  title: 'List Japanese Law Revisions',
+  description:
+    'Trace published and scheduled versions of one national law, in e-Gov’s newest-first order. Use a returned law_revision_id with jplaw_get_law or jplaw_get_provision to read that exact version.',
+  annotations: { readOnlyHint: true, idempotentHint: true, openWorldHint: true },
+  input: filters.extend({
+    law: z
+      .string()
+      .trim()
+      .min(1)
+      .describe('Exact law ID, number, Japanese title, or abbreviation.'),
+    offset: z
+      .int()
+      .nonnegative()
+      .default(0)
+      .describe('Zero-based offset or next_offset from the previous call.'),
+    limit: z.int().positive().default(25).describe('Maximum number of revisions to return.'),
+  }),
+  output: z.object({
+    found: z.boolean().describe('Whether exactly one law and its revision history were found.'),
+    law: lawIdentitySchema.optional().describe('Identity of the resolved law.'),
+    candidates: z
+      .array(lawIdentitySchema.describe('One matching law identity.'))
+      .optional()
+      .describe('Law identities that matched an ambiguous selector.'),
+    guidance: z.string().optional().describe('How to recover from an absent or ambiguous law.'),
+    revisions: z
+      .array(revisionRefSchema.describe('One published or scheduled revision.'))
+      .optional()
+      .describe('Page of revisions, provided on a successful law lookup.'),
+    page: pageSchema.optional().describe('Paging information for the filtered history.'),
+    coverage_floor: z
+      .string()
+      .describe(
+        'Earliest supported asof date. The baseline revision can have an earlier enforcement date. For laws promulgated after the floor, history begins with the first available revision.',
+      ),
+    attribution: z.string().describe('Source and reformatting credit.'),
+  }),
+  enrichment: {
+    applied_filters: filters.describe('Effective date and status filters.'),
+    notice: z.string().optional().describe('How to recover from an empty or overshot page.'),
+    truncated: z
+      .boolean()
+      .optional()
+      .describe('Whether more matching revisions can be read using page.next_offset.'),
+  },
+  enrichmentTrailer: { applied_filters: { render: (value) => JSON.stringify(value) } },
+  errors: [
+    {
+      reason: 'invalid_date_range',
+      code: JsonRpcErrorCode.ValidationError,
+      when: 'A date window has a from date after its to date.',
+      recovery: 'Call jplaw_list_revisions with each from date on or before its to date.',
+    },
+    {
+      reason: 'upstream_rejected_query',
+      code: JsonRpcErrorCode.InvalidParams,
+      when: 'e-Gov rejected the revision or catalog query.',
+      recovery: 'Call jplaw_list_reference with topic upstream_errors to check the reported code.',
+      thrownBy: 'service',
+    },
+  ],
+  async handler({ law, offset, limit, ...input }, ctx) {
+    if (
+      (input.enforcement_from &&
+        input.enforcement_to &&
+        input.enforcement_from > input.enforcement_to) ||
+      (input.promulgation_from &&
+        input.promulgation_to &&
+        input.promulgation_from > input.promulgation_to)
+    ) {
+      throw ctx.fail('invalid_date_range', 'A date window starts after it ends.');
+    }
+
+    ctx.enrich({ applied_filters: input });
+    const common = { coverage_floor: coverageFloor, attribution };
+    const resolution = await resolve(law, ctx.signal);
+    if (!resolution.found) return { ...resolution, ...common };
+    const history = await revisions(resolution.law_id, ctx.signal);
+    if (!history.found) return { ...history, ...common };
+
+    const matching = history.revisions.filter(
+      (row) =>
+        (!input.statuses?.length || input.statuses.includes(row.current_revision_status)) &&
+        dateInRange(
+          row.amendment_promulgate_date,
+          input.promulgation_from,
+          input.promulgation_to,
+        ) &&
+        dateInRange(
+          row.amendment_enforcement_date ??
+            (row.current_revision_status === 'UnEnforced'
+              ? row.amendment_scheduled_enforcement_date
+              : undefined),
+          input.enforcement_from,
+          input.enforcement_to,
+        ),
+    );
+    const { items, page } = paginate(matching, offset, limit);
+    if (page.next_offset !== null) ctx.enrich({ truncated: true });
+    if (offset && offset >= matching.length) {
+      ctx.enrich.notice('This offset is past the results. Retry with offset 0.');
+    } else if (!matching.length) {
+      ctx.enrich.notice('Try jplaw_list_revisions with fewer date or status filters.');
+    }
+    return { found: true, law: history.law, revisions: items, page, ...common };
+  },
+  format: (result) => [{ type: 'text', text: JSON.stringify(result) }],
+});

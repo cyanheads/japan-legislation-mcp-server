@@ -1,34 +1,32 @@
 #!/usr/bin/env node
 /**
- * @fileoverview japan-legislation-mcp-server MCP server entry point.
+ * @fileoverview Serve Japan's national legislation from the e-Gov Law API.
  * @module index
  */
-
 import { createApp } from '@cyanheads/mcp-ts-core';
-import { echoPrompt } from './mcp-server/prompts/definitions/echo.prompt.js';
-import { echoResource } from './mcp-server/resources/definitions/echo.resource.js';
-import { echoAppUiResource } from './mcp-server/resources/definitions/echo-app-ui.app-resource.js';
-import { echoTool } from './mcp-server/tools/definitions/echo.tool.js';
-import { echoAppTool } from './mcp-server/tools/definitions/echo-app.app-tool.js';
+import { findSubordinateLaws } from './mcp-server/tools/definitions/find-subordinate-laws.tool.js';
+import { getLaw } from './mcp-server/tools/definitions/get-law.tool.js';
+import { getProvision } from './mcp-server/tools/definitions/get-provision.tool.js';
+import { listReference } from './mcp-server/tools/definitions/list-reference.tool.js';
+import { listRevisions } from './mcp-server/tools/definitions/list-revisions.tool.js';
+import { lookupCitation } from './mcp-server/tools/definitions/lookup-citation.tool.js';
+import { searchLaws } from './mcp-server/tools/definitions/search-laws.tool.js';
+import { searchText } from './mcp-server/tools/definitions/search-text.tool.js';
 
 await createApp({
   name: 'japan-legislation-mcp-server',
   title: 'japan-legislation-mcp-server',
-  tools: [echoTool, echoAppTool],
-  resources: [echoResource, echoAppUiResource],
-  prompts: [echoPrompt],
-  // Server-level orientation forwarded to the model on every initialize: two to three
-  // cohesive sentences in one string literal, written for the calling agent (which tool
-  // opens a workflow, what chains into what). Operator configuration stays in the README.
-  // instructions: 'Resolve a name to an id with example_search, then pass that id to example_get for the full record. Results are paged; follow nextOffset until it is absent.',
-
-  // Session posture in code rather than in a Dockerfile. MCP_SESSION_MODE still
-  // wins when it is set. Add `require: 'stateful'` — `{ default: 'stateful',
-  // require: 'stateful' }` — when a tool asks the caller for input mid-handler,
-  // so a stateless deployment fails at startup instead of losing that tool.
-  // sessionMode: 'stateless',
-
-  // Release what setup() allocated: a watcher, a socket, a timer the framework
-  // cannot see. Runs after the transport stops and before the logger closes.
-  // teardown(core) { core.logger.info('bye', { requestId: 'shutdown', timestamp: new Date().toISOString() }); },
+  sessionMode: 'stateless',
+  instructions:
+    'Search titles and abbreviations with jplaw_search_laws, or statutory text with jplaw_search_text, using Japanese terms. Resolve citations with jplaw_lookup_citation, then pass the law ID to jplaw_get_law for an outline or jplaw_get_provision for 条, 項 or 号. Pin the returned revision ID when paging or select a date from 2017-04-01 onward. UnEnforced revisions are scheduled. jplaw_list_revisions gives amendment history and jplaw_find_subordinate_laws reports evidence for possible implementing instruments. jplaw_list_reference explains query syntax and identifiers. 出典：e-Gov法令検索 (https://laws.e-gov.go.jp/). This server reformats the Japanese source text.',
+  tools: [
+    searchLaws,
+    searchText,
+    getProvision,
+    getLaw,
+    listRevisions,
+    findSubordinateLaws,
+    lookupCitation,
+    listReference,
+  ],
 });
