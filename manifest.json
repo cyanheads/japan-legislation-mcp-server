@@ -1,7 +1,7 @@
 {
   "manifest_version": "0.3",
   "name": "japan-legislation-mcp-server",
-  "version": "0.1.0",
+  "version": "0.1.1",
   "description": "Search Japanese national laws, read provisions by date, and trace amendments via MCP. STDIO or Streamable HTTP.",
   "author": {
     "name": "cyanheads"
