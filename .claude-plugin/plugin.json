@@ -2,7 +2,7 @@
   "$schema": "https://json.schemastore.org/claude-code-plugin-manifest.json",
   "name": "japan-legislation-mcp-server",
   "version": "0.1.1",
-  "description": "Search Japanese national laws, read provisions by date, and trace amendments via MCP. STDIO or Streamable HTTP.",
+  "description": "Search Japanese national laws in e-Gov, read provisions as of a date, and trace amendments via MCP. STDIO or Streamable HTTP.",
   "author": {
     "name": "cyanheads",
     "email": "casey@caseyjhand.com",
@@ -11,7 +11,7 @@
   "homepage": "https://github.com/cyanheads/japan-legislation-mcp-server#readme",
   "repository": "https://github.com/cyanheads/japan-legislation-mcp-server",
   "license": "Apache-2.0",
-  "keywords": ["mcp", "mcp-server", "model-context-protocol", "ai-agents", "ai-tools", "typescript", "cyanheads", "japan", "japanese-law", "legislation", "e-gov", "statutes", "legislative-amendments"],
+  "keywords": ["mcp", "mcp-server", "model-context-protocol", "ai-agents", "ai-tools", "typescript", "bun", "stdio", "streamable-http", "cyanheads", "japan", "japanese-law", "legislation", "e-gov", "statutes", "legislative-amendments"],
   "mcpServers": {
     "japan-legislation-mcp-server": {
       "command": "npx",

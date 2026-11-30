@@ -129,7 +129,7 @@ ENV NODE_ENV=production
 # OCI image metadata (https://github.com/opencontainers/image-spec/blob/main/annotations.md)
 ARG APP_VERSION
 LABEL org.opencontainers.image.title="japan-legislation-mcp-server"
-LABEL org.opencontainers.image.description="Search Japanese national laws, read provisions by date, and trace amendments via MCP. STDIO or Streamable HTTP."
+LABEL org.opencontainers.image.description="Search Japanese national laws in e-Gov, read provisions as of a date, and trace amendments via MCP. STDIO or Streamable HTTP."
 LABEL org.opencontainers.image.licenses="Apache-2.0"
 LABEL org.opencontainers.image.version="${APP_VERSION}"
 LABEL org.opencontainers.image.source="https://github.com/cyanheads/japan-legislation-mcp-server"
