@@ -1,0 +1,9 @@
+{
+  "japan-legislation-mcp-server": {
+    "command": "npx",
+    "args": ["-y", "@cyanheads/japan-legislation-mcp-server"],
+    "env": {
+      "MCP_TRANSPORT_TYPE": "stdio"
+    }
+  }
+}
