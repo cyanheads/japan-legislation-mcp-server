@@ -36,6 +36,8 @@ const resultSchema = z.object({
     .describe('Japanese address ready to pass as an item in provisions in jplaw_get_provision.'),
   guidance: z.string().optional().describe('How to recover or verify a parsed address.'),
 });
+const batchSize = 25;
+const citationsSchema = z.array(z.string());
 
 async function lookup(
   citation: string,
@@ -101,23 +103,25 @@ async function lookup(
 export const lookupCitation = tool('jplaw_lookup_citation', {
   title: 'Look Up Japanese Law Citations',
   description:
-    'Resolve exact Japanese law titles, abbreviations, law IDs, and published numbers, optionally followed by a 条/項/号 address. Accept Japanese eras or Gregorian law-number years and Arabic or kanji numerals. Call jplaw_get_provision to confirm the address in a specific revision.',
+    'Resolve exact Japanese law titles, abbreviations, law IDs, and published numbers, optionally followed by a 条/項/号 address. Process the first 25 citations and return the rest for continuation. Accept Japanese eras or Gregorian law-number years and Arabic or kanji numerals. Call jplaw_get_provision to confirm the address in a specific revision.',
   annotations: { readOnlyHint: true, idempotentHint: true, openWorldHint: true },
   input: z.object({
-    citations: z
-      .array(z.string())
+    citations: citationsSchema
       .min(1)
-      .max(25)
       .describe(
-        'One to 25 citations, for example 平成15年法律第57号 or 個人情報保護法第二十七条第一項.',
+        'Citations in caller order, for example 平成15年法律第57号 or 個人情報保護法第二十七条第一項.',
       ),
   }),
   output: z.object({
     results: z
       .array(resultSchema.describe('The result for one submitted citation.'))
-      .describe('One result per citation, in input order.'),
+      .describe('One result per processed citation, in caller order.'),
+    deferred: citationsSchema.optional().describe('Unprocessed citations in caller order.'),
     attribution: z.string().describe('Source and reformatting credit.'),
   }),
+  enrichment: {
+    notice: z.string().optional().describe('How to continue a batch with deferred citations.'),
+  },
   errors: [
     {
       reason: 'upstream_rejected_query',
@@ -128,14 +132,21 @@ export const lookupCitation = tool('jplaw_lookup_citation', {
     },
   ],
   async handler({ citations }, ctx) {
+    const prefix = citations.slice(0, batchSize);
     const results: z.infer<typeof resultSchema>[] = [];
     const concurrency = 4;
-    for (let start = 0; start < citations.length; start += concurrency) {
+    for (let start = 0; start < prefix.length; start += concurrency) {
       ctx.signal.throwIfAborted();
-      const batch = citations.slice(start, start + concurrency);
+      const batch = prefix.slice(start, start + concurrency);
       results.push(...(await Promise.all(batch.map((citation) => lookup(citation, ctx.signal)))));
     }
-    return { results, attribution };
+    const deferred = citations.slice(batchSize);
+    if (deferred.length) {
+      ctx.enrich.notice(
+        `Processed ${results.length} of ${citations.length} citations. Call again with deferred.`,
+      );
+    }
+    return { results, ...(deferred.length && { deferred }), attribution };
   },
   format: (result) => [{ type: 'text', text: JSON.stringify(result) }],
 });

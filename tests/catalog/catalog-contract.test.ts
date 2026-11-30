@@ -120,7 +120,16 @@ function expectSuccess(result: CallToolResult, expected: Record<string, unknown>
   const { applied_filters, notice, truncated, ...domain } = structured;
   expect(JSON.parse(body.text)).toEqual(JSON.parse(JSON.stringify(domain)));
   const text = responseText({ content: trailer });
-  if (applied_filters !== undefined) expect(text).toContain(JSON.stringify(applied_filters));
+  if (applied_filters !== undefined) {
+    const applied = Object.entries(z.record(z.string(), z.unknown()).parse(applied_filters)).filter(
+      ([, value]) => value !== undefined && !(Array.isArray(value) && !value.length),
+    );
+    expect(text).toContain(applied.length ? '**Applied filters:** ' : '**Applied filters:** none');
+    for (const [key, value] of applied) {
+      const spans = [value].flat().map((item) => `\`${String(item)}\``);
+      expect(text).toContain(`${key} ${spans.join(', ')}`);
+    }
+  }
   if (typeof notice === 'string') expect(text).toContain(notice);
   if (truncated === true) expect(text).toContain('**truncated:** true');
 }
@@ -157,6 +166,38 @@ it('advertises the 500-row effective limit through the SDK input schema', () => 
   });
 });
 
+it('renders applied filters as a labeled Markdown line with each value as a code span', async () => {
+  stubFetch((url) => {
+    if (url.pathname === '/api/2/laws') return catalog([first, second]);
+    return Response.json({ law_info: second.law_info, revisions: [second.revision_info] });
+  });
+  const laws = await runToolContract(search, { title: '新`制度', law_types: ['Act'] });
+  expect(responseText(laws)).toContain(
+    '**Applied filters:** title ``新`制度`` · law_types `Act` · status `in_force` · sort `law_number`',
+  );
+  const revisions = await runToolContract(history, { law: secondId });
+  expect(responseText(revisions)).toContain('**Applied filters:** none');
+});
+
+it('keeps empty arrays and multiline values readable in the applied-filter trailer', async () => {
+  stubFetch((url) =>
+    url.pathname === '/api/2/laws'
+      ? catalog([first])
+      : Response.json({ law_info: second.law_info, revisions: [second.revision_info] }),
+  );
+  const laws = await runToolContract(search, { title: '新\n制度', categories: [] });
+  expect(laws.structuredContent).toMatchObject({
+    applied_filters: { title: '新\n制度', categories: [] },
+  });
+  const trailer = responseText({ content: laws.content.slice(1) });
+  expect(trailer).toContain('新\\n制度');
+  expect(trailer).toContain('categories');
+  expect(trailer).toContain('[]');
+  const revisions = await runToolContract(history, { law: secondId, statuses: [] });
+  expect(revisions.structuredContent).toMatchObject({ applied_filters: { statuses: [] } });
+  expect(responseText({ content: revisions.content.slice(1) })).toContain('statuses `[]`');
+});
+
 it('resolves exact numbers, Gregorian years, aliases, ordinal titles and branch addresses', async () => {
   const fetchMock = stubFetch((url) => {
     expect(url.pathname).toBe('/api/2/laws');
@@ -174,6 +215,7 @@ it('resolves exact numbers, Gregorian years, aliases, ordinal titles and branch 
     '新法第４条の三の２第十項第２号',
     '新制度法附則第四の三の二条第一項',
     '新法第四条第二号',
+    '別表第一条 附　則 第４条の三の２ 第１号の２の三',
     '別表第一条',
     '制度法',
     '',
@@ -208,7 +250,16 @@ it('resolves exact numbers, Gregorian years, aliases, ordinal titles and branch 
       address: { scope: 'supplement', article: '4_3_2', paragraph: 1 },
       provision: '附則第四の三の二条第一項',
     },
-    miss,
+    {
+      ...pick(secondId, 'abbreviation'),
+      address: { scope: 'main', article: '4', item: 2 },
+      provision: '第四条第二号',
+    },
+    {
+      ...pick(sparseId, 'law_title'),
+      address: { scope: 'supplement', article: '4_3_2', item: '1_2_3' },
+      provision: '附　則 第４条の三の２ 第１号の２の三',
+    },
     { found: true, matched_form: 'law_title', law: { law_id: sparseId, law_types: [] } },
     { found: false, ambiguous: true, candidates: [{ law_id: firstId }, { law_id: secondId }] },
     miss,
@@ -219,26 +270,29 @@ it('resolves exact numbers, Gregorian years, aliases, ordinal titles and branch 
   expect(fetchMock).toHaveBeenCalledTimes(1);
 });
 
-it('accepts 25 exact or empty citations, confirms normalized IDs and shares one request per ID', async () => {
-  const fetchMock = stubFetch((url) => {
-    expect(url.search).toBe('?response_format=json');
-    if (url.pathname === `/api/2/law_revisions/${secondId}`) {
-      return Response.json({ law_info: second.law_info, revisions: [second.revision_info] });
-    }
-    expect(url.pathname).toBe(`/api/2/law_revisions/${missingId}`);
-    return Response.json({ code: '404004', message: '無し' }, { status: 404 });
-  });
-  const lowercase = ` ${secondId.toLowerCase()} `;
-  const citations = [...Array.from({ length: 8 }, () => [lowercase, missingId, '']).flat(), ''];
-  expectSuccess(await runToolContract(lookup, { citations }), {
-    results: citations.map((citation) =>
-      citation === lowercase
-        ? { citation, found: true, matched_form: 'law_id', law: { law_id: secondId } }
-        : { citation, found: false, guidance: expect.stringContaining('law_numbers') },
-    ),
-  });
-  expect(fetchMock).toHaveBeenCalledTimes(2);
-});
+it.each(['404004', '404001'])(
+  'accepts 25 citations with history miss %s and shares one request per ID',
+  async (code) => {
+    const fetchMock = stubFetch((url) => {
+      expect(url.search).toBe('?response_format=json');
+      if (url.pathname === `/api/2/law_revisions/${secondId}`) {
+        return Response.json({ law_info: second.law_info, revisions: [second.revision_info] });
+      }
+      expect(url.pathname).toBe(`/api/2/law_revisions/${missingId}`);
+      return Response.json({ code, message: '無し' }, { status: 404 });
+    });
+    const lowercase = ` ${secondId.toLowerCase()} `;
+    const citations = [...Array.from({ length: 8 }, () => [lowercase, missingId, '']).flat(), ''];
+    expectSuccess(await runToolContract(lookup, { citations }), {
+      results: citations.map((citation) =>
+        citation === lowercase
+          ? { citation, found: true, matched_form: 'law_id', law: { law_id: secondId } }
+          : { citation, found: false, guidance: expect.stringContaining('law_numbers') },
+      ),
+    });
+    expect(fetchMock).toHaveBeenCalledTimes(2);
+  },
+);
 
 it('preserves an ordinal title and the original typography of a trailing supplement', async () => {
   stubFetch(() => catalog([sparse]));
@@ -261,16 +315,40 @@ it('preserves an ordinal title and the original typography of a trailing supplem
   );
 });
 
-it.each([0, 26])('rejects a citation batch of %i outside the schema bounds', async (size) => {
+it('rejects an empty citation batch before fetching', async () => {
   const fetchMock = stubFetch(() => {
     throw new Error('Unexpected fetch');
   });
   expectError(
-    await runToolContract(lookup, { citations: Array.from({ length: size }, () => secondId) }),
+    await runToolContract(lookup, { citations: [] }),
     JsonRpcErrorCode.InvalidParams,
     'citations',
   );
   expect(fetchMock).not.toHaveBeenCalled();
+});
+
+it('defers excess citations in original order without confirming deferred IDs', async () => {
+  const fetchMock = stubFetch((url) => {
+    if (url.pathname === '/api/2/laws') return catalog([first, second]);
+    expect(url.pathname).toBe(`/api/2/law_revisions/${secondId}`);
+    return Response.json({ law_info: second.law_info, revisions: [second.revision_info] });
+  });
+  const prefix = ['旧制度法', ...Array<string>(24).fill('新制度法')];
+  const deferred = [` ${secondId.toLowerCase()} `, '旧制度法'];
+  const batch = await runToolContract(lookup, { citations: [...prefix, ...deferred] });
+  expectSuccess(batch, {
+    results: prefix.map((citation) => ({ citation, found: true })),
+    deferred,
+    notice: 'Processed 25 of 27 citations. Call again with deferred.',
+  });
+  expect(fetchMock).toHaveBeenCalledOnce();
+  const resumed = await runToolContract(lookup, { citations: deferred });
+  expectSuccess(resumed, {
+    results: deferred.map((citation) => ({ citation, found: true })),
+  });
+  expect(resumed.structuredContent).not.toHaveProperty('deferred');
+  expect(resumed.structuredContent).not.toHaveProperty('notice');
+  expect(fetchMock).toHaveBeenCalledTimes(2);
 });
 
 it('cancels one catalog reader while another completes the shared refresh', async () => {
@@ -288,7 +366,7 @@ it('cancels one catalog reader while another completes the shared refresh', asyn
   const cancelled = runToolContract(search, {}, { context: { signal: controller.signal } });
   await entered.promise;
   const surviving = runToolContract(search, { status: 'all' });
-  controller.abort();
+  controller.abort(new DOMException('The operation was aborted.', 'AbortError'));
   try {
     expectError(await cancelled, JsonRpcErrorCode.RequestCancelled, 'The operation was aborted.');
     expect(fetchMock).toHaveBeenCalledTimes(1);
@@ -423,6 +501,7 @@ it('filters by inclusive dates and status on the requested asof view', async () 
           law_revision_id: revisionId(secondId, '20300101'),
           current_revision_status: 'UnEnforced',
           amendment_scheduled_enforcement_date: '2030-01-01',
+          enforcement_date_placeholder: true,
         },
         current_law_revision_id: revisionId(secondId, '20190501'),
       },
@@ -549,13 +628,22 @@ it('pages exact-ID revision history and filters scheduled, actual and unknown da
     truncated: true,
   });
   expect(responseText(firstPage)).not.toContain('"amendment_enforcement_date":');
-  expectSuccess(await runToolContract(history, { law, offset: 2, limit: 2 }), {
+  const firstRows = history.output.parse(firstPage.structuredContent).revisions;
+  expect(firstRows?.[0]).toHaveProperty('enforcement_date_placeholder', true);
+  // A comment without e-Gov's pseudo date is not a placeholder.
+  expect(firstRows?.[1]).not.toHaveProperty('enforcement_date_placeholder');
+  const secondPage = await runToolContract(history, { law, offset: 2, limit: 2 });
+  expectSuccess(secondPage, {
     revisions: [
       { law_revision_id: current.law_revision_id, current_revision_status: 'CurrentEnforced' },
       { law_revision_id: previous.law_revision_id, current_revision_status: 'PreviousEnforced' },
     ],
     page: { offset: 2, count: 2, total_count: 4, next_offset: null },
   });
+  // A reported date that differs from the pseudo date is fixed, not a placeholder.
+  expect(history.output.parse(secondPage.structuredContent).revisions?.[0]).not.toHaveProperty(
+    'enforcement_date_placeholder',
+  );
   const filters = {
     statuses: ['UnEnforced', 'CurrentEnforced'],
     enforcement_from: '2030-01-01',
@@ -626,23 +714,26 @@ it('admits only four distinct active history refreshes and shares existing work'
   expect(mock).toHaveBeenCalledTimes(5);
 });
 
-it('retains ambiguity in revision lookup and recovers from an absent exact ID', async () => {
-  const fetchMock = stubFetch((url) => {
-    if (url.pathname === '/api/2/laws') return catalog([first, second]);
-    expect(url.pathname).toBe(`/api/2/law_revisions/${missingId}`);
-    return Response.json({ code: '404004', message: '無し' }, { status: 404 });
-  });
-  expectSuccess(await runToolContract(history, { law: '制度法' }), {
-    found: false,
-    candidates: [{ law_id: firstId }, { law_id: secondId }],
-    guidance: expect.stringContaining('exact ID'),
-  });
-  expectSuccess(await runToolContract(history, { law: missingId }), {
-    found: false,
-    guidance: expect.stringContaining('jplaw_search_laws'),
-  });
-  expect(fetchMock).toHaveBeenCalledTimes(2);
-});
+it.each(['404004', '404001'])(
+  'retains ambiguity in revision lookup and recovers from history miss %s',
+  async (code) => {
+    const fetchMock = stubFetch((url) => {
+      if (url.pathname === '/api/2/laws') return catalog([first, second]);
+      expect(url.pathname).toBe(`/api/2/law_revisions/${missingId}`);
+      return Response.json({ code, message: '無し' }, { status: 404 });
+    });
+    expectSuccess(await runToolContract(history, { law: '制度法' }), {
+      found: false,
+      candidates: [{ law_id: firstId }, { law_id: secondId }],
+      guidance: expect.stringContaining('exact ID'),
+    });
+    expectSuccess(await runToolContract(history, { law: missingId }), {
+      found: false,
+      guidance: expect.stringContaining('jplaw_search_laws'),
+    });
+    expect(fetchMock).toHaveBeenCalledTimes(2);
+  },
+);
 
 it('renders typed recovery for invalid windows and dates before coverage without fetching', async () => {
   const fetchMock = stubFetch(() => {

@@ -44,157 +44,101 @@ Tailor suggestions to what's actually missing or stale — don't recite the full
 
 ## Patterns
 
+The server exposes eight read-only tools and the `japan-legislation-guide` skill resource.
+
 ### Tool
 
-```ts
-import { tool, z } from '@cyanheads/mcp-ts-core';
+`jplaw_list_reference` is the offline tool, and its `format()` shows the `content[]` shape every tool needs: a Markdown rendering of every field in `structuredContent` (abridged from `src/mcp-server/tools/definitions/list-reference.tool.ts`).
 
-export const searchItems = tool('search_items', {
-  description: 'Search inventory items by query.',
-  annotations: { readOnlyHint: true },
-  input: z.object({
-    query: z.string().describe('Search terms'),
-    limit: z.number().int().min(1).max(100).default(10).describe('Max results (1–100)'),
-  }),
+```ts
+export const listReference = tool('jplaw_list_reference', {
+  title: 'List Japanese Legislation Reference',
+  description:
+    'Look up e-Gov law types, category codes, Japanese law numbers, revision IDs, provision addresses, full-text query syntax, coverage, and upstream errors. Omit topic to see the available topics.',
+  annotations: { readOnlyHint: true, idempotentHint: true, openWorldHint: false },
+  input: z.object({ topic: topicSchema.optional().describe('Reference topic to expand.') }),
   output: z.object({
-    items: z.array(z.object({
-      id: z.string().describe('Item ID'),
-      name: z.string().describe('Item name'),
-    })).describe('Matching items'),
+    topic: topicSchema.optional().describe('Selected topic.'),
+    entries: z
+      .array(entrySchema.describe('An entry with its code and usage details.'))
+      .describe('Reference entries for the selected topic, or the topic list.'),
+    specification_url: z.string().describe('HTTPS URL of the official e-Gov Law API specification.'),
   }),
-  auth: ['inventory:read'],
-
-  async handler(input, ctx) {
-    const items = await findItems(input.query, input.limit);
-    ctx.log.info('Search completed', { query: input.query, count: items.length });
-    return { items };
+  handler({ topic }) {
+    return {
+      ...(topic && { topic }),
+      entries: topic ? reference[topic] : entries(topics),
+      specification_url: specificationUrl,
+    };
   },
-
-  // format() populates content[] — the markdown twin of structuredContent.
-  // Different clients read different surfaces (Claude Code → structuredContent,
-  // Claude Desktop → content[]); both must carry the same data.
-  // Enforced at lint time: every field in `output` must appear in the rendered text.
-  format: (result) => [{
-    type: 'text',
-    text: result.items.map(i => `**${i.id}**: ${i.name}`).join('\n'),
-  }],
-});
-```
-
-### Resource
-
-```ts
-import { resource, z } from '@cyanheads/mcp-ts-core';
-import { notFound } from '@cyanheads/mcp-ts-core/errors';
-
-export const itemData = resource('inventory://{itemId}', {
-  description: 'Fetch an inventory item by ID.',
-  params: z.object({ itemId: z.string().describe('Item identifier') }),
-  auth: ['inventory:read'],
-  async handler(params, ctx) {
-    const item = await ctx.state.get(`item/${params.itemId}`);
-    if (!item) throw notFound(`Item ${params.itemId} not found`, { itemId: params.itemId });
-    return item;
+  format(result) {
+    const rows = result.entries.map(
+      ({ code, label, detail }) => `- \`${code}\` — ${label}${detail ? `. ${detail}` : ''}`,
+    );
+    return [
+      {
+        type: 'text',
+        text: [
+          result.topic && `## \`${result.topic}\`\n`,
+          ...rows,
+          `\n[e-Gov Law API specification](${result.specification_url})`,
+        ]
+          .filter(Boolean)
+          .join('\n'),
+      },
+    ];
   },
 });
 ```
 
-### Prompt
-
-```ts
-import { prompt, z } from '@cyanheads/mcp-ts-core';
-
-export const reviewCode = prompt('review_code', {
-  description: 'Review code for issues and best practices.',
-  args: z.object({
-    code: z.string().describe('Code to review'),
-    language: z.string().optional().describe('Programming language'),
-  }),
-  generate: (args) => [
-    { role: 'user', content: { type: 'text', text: `Review this ${args.language ?? ''} code:\n${args.code}` } },
-  ],
-});
-```
+For an upstream-backed tool, follow `src/mcp-server/tools/definitions/lookup-citation.tool.ts`. Pass `ctx.signal` to the service, declare `upstream_rejected_query` with `thrownBy: 'service'`, and return `attribution`. The citation handler resolves up to 25 inputs in caller order, returns the remaining inputs in `deferred`, and uses `ctx.enrich.notice` for continuation.
 
 ### Server config
 
-```ts
-// src/config/server-config.ts — lazy-parsed, separate from framework config
-import { z } from '@cyanheads/mcp-ts-core';
-import { parseEnvConfig } from '@cyanheads/mcp-ts-core/config';
+None. e-Gov is keyless and the server reads only framework env vars, so there is no `src/config/`. If a setting is ever added, follow the `api-config` skill — `parseEnvConfig` so errors name the env var, and `z.stringbool()` for booleans, never `z.coerce.boolean()` (`Boolean("false")` is `true`).
 
-const ServerConfigSchema = z.object({
-  apiKey: z.string().describe('External API key'),
-  maxResults: z.coerce.number().default(100),
-  verboseLogging: z.stringbool().default(false).describe('Enable verbose logging'),
-});
+### Server identity, instructions, and session posture
 
-let _config: z.infer<typeof ServerConfigSchema> | undefined;
-export function getServerConfig() {
-  _config ??= parseEnvConfig(ServerConfigSchema, {
-    apiKey: 'MY_API_KEY',
-    maxResults: 'MY_MAX_RESULTS',
-    verboseLogging: 'MY_VERBOSE_LOGGING',
-  });
-  return _config;
-}
-```
-
-`parseEnvConfig` maps Zod schema paths → env var names so errors name the variable (`MY_API_KEY`) not the path (`apiKey`). Throws `ConfigurationError`, which the framework prints as a clean startup banner when the call runs in `setup()`; a call at import, such as a module-scope `disabledTool()` gate, exits on the raw stack instead.
-
-For env booleans use `z.stringbool()`, never `z.coerce.boolean()` — `Boolean("false")` is `true`, so a coerced flag can't be disabled through the environment. `z.stringbool()` parses `true/false`, `1/0`, `yes/no`, `on/off`, `y/n`, and `enabled/disabled` (any case) and rejects anything else, so `=false` actually disables.
-
-### Server identity and instructions
-
-`createApp()` accepts optional identity fields forwarded to the SDK's `initialize` response and the server manifest (`/.well-known/mcp.json`):
+`src/index.ts` registers the tools with the display identity, the session posture, and the server instructions:
 
 ```ts
 await createApp({
-  name: 'my-mcp-server',
-  title: 'My Server',                         // human-readable display name
-  websiteUrl: 'https://github.com/owner/repo', // canonical homepage URL
-  description: 'One-line description.',        // wins over MCP_SERVER_DESCRIPTION
-  icons: [{ src: 'https://example.com/icon.png', sizes: ['48x48'], mimeType: 'image/png' }],
-  instructions: 'Use shortcut alpha for the most common case.', // session-level context
+  name: 'japan-legislation-mcp-server',
+  title: 'japan-legislation-mcp-server',
+  sessionMode: 'stateless',
+  skills: 'skills',
+  instructions: '…', // call order, the asof floor, UnEnforced and placeholder dates, 出典 credit
+  tools: [searchLaws, searchText, getProvision, getLaw, listRevisions, findSubordinateLaws, lookupCitation, listReference],
 });
 ```
 
-`instructions` is optional server-level orientation, sent on every `initialize` as session-level context. Use it for deployment guidance (connection aliases, regional notes, scope hints) instead of repeating the same context across tool descriptions. Client adoption is uneven, but there's no downside when set.
+`name` and `title` are the unscoped package name (`lint:packaging` enforces the match); `description` comes from `package.json` and is never repeated here. `instructions` is sent on every `initialize`; keep the 出典 credit in it. `sessionMode: 'stateless'` fits a read-only data API, and a deployment's `MCP_SESSION_MODE` still overrides it. The server has no `setup()` or `teardown()`: its caches are in-process maps with no timers to release.
 
-### Session posture and shutdown
+---
 
-Two more `createApp()` options shape how the server runs rather than how it presents itself:
+## Domain conventions
 
-```ts
-await createApp({
-  sessionMode: 'stateless',          // or { default: 'stateful', require: 'stateful' }
-  setup(core) { startMyWatcher(core.config); },
-  async teardown() { await stopMyWatcher(); },
-});
-```
-
-`sessionMode` declares the HTTP session posture in `src/` instead of leaving it to a deployment's `MCP_SESSION_MODE`, which still wins whenever it carries a meaningful value (an empty string and an unsubstituted `${…}` placeholder read as unset and fall through to the option). Add `require: 'stateful'` when a tool asks the caller for input mid-handler via `ctx.requestInput`: startup then fails with a `ConfigurationError` rather than serving a mode in which a 2025-era client can never answer the prompt. Stdio is never refused.
-
-`teardown(core)` is the `setup()` counterpart — release a watcher, socket, or non-`unref()`'d timer there. It runs after the transport stops and before the logger closes, on every shutdown path, and a signal-triggered shutdown then exits the process explicitly (0, or 1 if a step never settles within the framework's 10 s ceiling).
+- **Source credit.** Every result built from e-Gov data returns `attribution` (`src/services/egov/types.ts`): 出典：e-Gov法令検索 with the source URL and a statement that this server reformats the data. New upstream-backed outputs carry it too.
+- **One transport.** Every e-Gov request goes through `get()` in `src/services/egov/egov-client.ts`: a fixed origin and endpoint allowlist, redirects refused, at most two requests in flight per process, and retries for transient failures inside a 47 s deadline. Expected misses (`404004` for a law or revision, `400021` for an element, `404001` for no keyword hits or a missing revision history) surface as `EgovError` for the service to turn into `found: false` or an empty page; any other 400 or 404 becomes `upstream_rejected_query` with the upstream code.
+- **Misses are results.** A well-formed selector that matches nothing returns `{ found: false, guidance }`, plus `candidates` when several laws match exactly; resolution is exact, with no fuzzy ranking. Invalid input throws a declared reason through `ctx.fail`.
+- **Dates.** `asof` starts at `coverageFloor` (2017-04-01, `src/services/egov/reference.ts`), and `current_revision_status` is relative to today even on a historical read. Never derive an enforcement date from the revision ID's date component. `amendment_scheduled_enforcement_date` is e-Gov's placeholder (擬似的な施行期日) for a start date not yet fixed, such as 政令で定める日, and e-Gov then reports the same placeholder as `amendment_enforcement_date`; `normalizeRevision` marks such a revision `enforcement_date_placeholder: true`. No description or output may present a placeholder as a fixed schedule.
+- **Caches are in-process.** The complete law list is one snapshot cached for two hours (at most two historical `asof` views beside the current one); revision histories and parsed law indexes are cached for five minutes, and a parsed index is reused only while e-Gov's `updated` for that revision is unchanged.
 
 ---
 
 ## Context
 
-Handlers receive a unified `ctx` object. Key properties:
+Handlers receive a unified `ctx` object. The properties this server uses, plus the logger:
 
 | Property | Description |
 |:---------|:------------|
+| `ctx.signal` | `AbortSignal` for cancellation. Pass it to every service call. |
+| `ctx.fail` | Throw a reason declared in the tool's `errors[]` (see Errors). |
+| `ctx.enrich` | Success-path agent context (empty-result notices, query echo, pagination totals) — `ctx.enrich(...)` or `.notice()` / `.total()` / `.echo()` / `.truncated()`. Reaches `structuredContent` and `content[]`; lands only when the definition declares an `enrichment` block (no-op otherwise). The list tools use it for filters and pagination. The citation and provision readers use it for deferred-batch notices. |
 | `ctx.log` | Request-scoped logger — `.debug()`, `.info()`, `.notice()`, `.warning()`, `.error()`. Auto-correlates requestId, traceId, tenantId. Dual-sink: Pino **and** `notifications/message` to the client, so treat it as client-visible. |
-| `ctx.state` | Tenant-scoped KV — `.get(key)`, `.set(key, value, { ttl? })`, `.delete(key)`, `.getMany(keys)`, `.list(prefix, { cursor, limit })`. Accepts any JSON-serializable value; reads return its JSON form (a `Date` comes back as an ISO string). |
-| `ctx.requestInput` | Suspend and ask the caller for more input — `return ctx.requestInput({ inputRequests: { key: inputRequired.elicit({ message, requestedSchema }) } })`. Never returns; the handler is re-entered with the answers. Always present. |
-| `ctx.inputs` | The request's responses — `.accepted(key, schema)`, `.view(key)`, `.state()`, `.dropped` — limited to what the client declared (`elicitation` and its form/url modes, `sampling`, `roots`). Client-supplied: a consent gate trusts only a `ctx.state` record it stored when it asked, bound to the operation, caller, and target (see the `api-context` skill). |
-| `ctx.clientCapabilities` | What the client declared for this request, `undefined` when no view exists. Decides whether to ask for optional context (e.g. roots); never a reason to skip a consent prompt. |
-| `ctx.enrich` | Success-path agent context (empty-result notices, query echo, pagination totals) — `ctx.enrich(...)` or `.notice()` / `.total()` / `.echo()` / `.truncated()`. Reaches `structuredContent` and `content[]`; lands only when the definition declares an `enrichment` block (no-op otherwise). |
-| `ctx.content` | Non-text content blocks — `.image(data, mimeType)`, `.audio(data, mimeType)`, or `ctx.content(block)` for a raw block. Prepended to `content[]` after `format()`; never enters `structuredContent`. |
-| `ctx.signal` | `AbortSignal` for cancellation. |
 | `ctx.requestId` | Request ID — the one every log record of the call carries and its error envelope returns as `data.requestId`. |
-| `ctx.tenantId` | Tenant ID from JWT; `'default'` for stdio or HTTP with auth off. |
+
+The server keeps no tenant state and never asks the caller for input mid-call, so `ctx.state`, `ctx.requestInput`, and `ctx.inputs` are unused; the `api-context` skill documents them.
 
 ---
 
@@ -247,13 +191,14 @@ See framework CLAUDE.md and the `api-errors` skill for the full auto-classificat
 ```text
 src/
   index.ts                 # Server composition and tool registration
-  mcp-server/tools/definitions/
+  mcp-server/tools/definitions/  # Eight *.tool.ts definitions
   services/
     catalog/                # Law identity, metadata search, and revision history
     egov/                   # API transport, schemas, and reference vocabulary
     keyword/                # Japanese text search and page continuation
     law/                    # Revision XML, document structure, and provision addresses
-tests/                     # Catalog, law, and keyword contract tests
+tests/                     # Mirrors src/: catalog, law, keyword, e-Gov transport, and tool-definition tests
+docs/design.md             # Tool contracts and the design decisions behind them
 ```
 
 ---
@@ -348,11 +293,15 @@ When you complete a skill's checklist, check the boxes and add a completion time
 | `bun run format` | Auto-fix formatting (safe fixes only) |
 | `bun run format:unsafe` | Also apply Biome's unsafe autofixes — review the diff; they can change behavior |
 | `bun run test` | Run tests (Vitest — use `bun run test`, not `bun test`) |
+| `bun run test:coverage` | Run tests with coverage |
+| `bun run start` | Run the built server with the transport from `MCP_TRANSPORT_TYPE` |
 | `bun run start:stdio` | Production mode (stdio) |
 | `bun run start:http` | Production mode (HTTP) |
 | `bun run changelog:build` | Regenerate `CHANGELOG.md` from `changelog/*.md` |
 | `bun run changelog:check` | Verify `CHANGELOG.md` is in sync (used by devcheck) |
 | `bun run bundle` | Build, pack, and clean a `.mcpb` for one-click Claude Desktop install |
+| `bun run release:github` | Create or repair the GitHub Release on the current version's annotated tag, attaching the `.mcpb` (`--check` validates the tag only) |
+| `bun run publish-mcp` | Publish `server.json` to the MCP Registry with `mcp-publisher` |
 
 **CI is one file.** `.github/workflows/codeql.yml` (scaffolded) is the only GitHub Actions workflow: CodeQL is GitHub-owned end to end, and the file runs only while the repo's CodeQL *default setup* is turned off. Verification — `devcheck`, tests, the release gates — runs locally; don't add a workflow that re-runs it.
 
@@ -416,6 +365,7 @@ Follow `git-wrapup`'s "Release PR mode", mode `straight-through`. Run `git-wrapu
 
 - [ ] Zod schemas: all fields have `.describe()`, only JSON-Schema-serializable types (no `z.custom()`, `z.date()`, `z.transform()`, `z.bigint()`, `z.symbol()`, `z.void()`, `z.map()`, `z.set()`, `z.function()`, `z.nan()`)
 - [ ] Optional nested objects: handler guards for empty inner values from form-based clients (`if (input.obj?.field && ...)`, not just `if (input.obj)`). When regex/length constraints matter, use `z.union([z.literal(''), z.string().regex(...).describe(...)])` — literal variants are exempt from `describe-on-fields`.
+- [ ] Every result built from e-Gov data carries `attribution`, and no description or output presents a placeholder enforcement date as fixed
 - [ ] JSDoc `@fileoverview` + `@module` on every file
 - [ ] `ctx.log` for logging, `ctx.state` for storage
 - [ ] Handlers throw on failure — error factories or plain `Error`, no try/catch

@@ -1,12 +1,12 @@
 /**
  * @fileoverview Offline e-Gov reference contracts.
- * @module tests/keyword/list-reference.test
+ * @module tests/egov/list-reference.test
  */
 import { JsonRpcErrorCode } from '@cyanheads/mcp-ts-core/errors';
 import { runToolContract } from '@cyanheads/mcp-ts-core/testing';
 import { afterEach, expect, it, vi } from 'vitest';
 import { listReference } from '@/mcp-server/tools/definitions/list-reference.tool.js';
-import { expectError, responseText, stubFetch } from './fixtures.js';
+import { expectError, responseText, stubFetch } from '../keyword/fixtures.js';
 
 afterEach(() => vi.unstubAllGlobals());
 
@@ -59,6 +59,7 @@ it.each([
   ['law_numbers', 'Reiwa', '2019-05-01'],
   ['identifiers', '415AC0000000057', '321CONSTITUTION'],
   ['provision_addresses', '第三条の二', '4_3_2'],
+  ['provision_addresses', '第二条第三号の二', '"item": "3_2"'],
   ['keyword_syntax', '(保険|共済) 給付', 'Grouping'],
   ['coverage', '2017-04-01', 'Earliest supported historical date'],
   ['upstream_errors', '404001', 'Restart at offset 0'],

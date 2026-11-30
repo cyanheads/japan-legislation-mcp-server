@@ -6,6 +6,26 @@ import { z } from '@cyanheads/mcp-ts-core';
 
 const positiveInteger = z.number().int().positive();
 const branch = /^[1-9]\d*(?:_[1-9]\d*)*$/u;
+const itemBranch = /^[1-9]\d*(?:_[1-9]\d*)+$/u;
+const itemCoordinate = z.union([
+  positiveInteger.describe('Positive item number.'),
+  z
+    .string()
+    .regex(/^[1-9１-９][0-9０-９]*(?:_[1-9１-９][0-9０-９]*)+$/u)
+    .describe('Item branch with underscore-separated numbers.'),
+]);
+
+/** Validate each component before using a branch as an index coordinate. */
+export function isItemBranch(value: string): boolean {
+  return (
+    itemBranch.test(value) && value.split('_').every((part) => Number.isSafeInteger(Number(part)))
+  );
+}
+
+/** Check the canonical XML number used by an operative article. */
+export function isArticleNumber(value: string): boolean {
+  return branch.test(value) && value.split('_').every((part) => Number.isSafeInteger(Number(part)));
+}
 
 /** Public object form of a provision address. */
 export const provisionInputSchema = z
@@ -20,7 +40,11 @@ export const provisionInputSchema = z
       ])
       .describe('Article number or branch, such as 4_3_2.'),
     paragraph: positiveInteger.optional().describe('Paragraph number (項).'),
-    item: positiveInteger.optional().describe('Item number (号); requires paragraph.'),
+    item: itemCoordinate
+      .optional()
+      .describe(
+        'Item number (号) or branch such as 3_2. Omit the paragraph only for a sole first paragraph.',
+      ),
     supplement: positiveInteger
       .optional()
       .describe('Occurrence of 附則 in the selected revision outline.'),
@@ -33,6 +57,16 @@ export const provisionAddressSchema = provisionInputSchema.extend({
     .string()
     .regex(branch)
     .describe('Canonical article number, with underscore-separated branches.'),
+  item: z
+    .union([
+      positiveInteger.describe('Positive item number.'),
+      z
+        .string()
+        .regex(itemBranch)
+        .describe('Canonical item branch with underscore-separated numbers.'),
+    ])
+    .optional()
+    .describe('Canonical item number or branch.'),
   scope: z.enum(['main', 'supplement']).describe('Main provisions or supplementary provisions.'),
 });
 
@@ -53,7 +87,7 @@ const largeUnits = new Map([
   ['兆', 1_000_000_000_000],
 ]);
 const component = `(?:の${numeral})*`;
-const addressPattern = `(附則)?第(${numeral})(${component})条(${component})(?:第(${numeral})項)?(?:第(${numeral})号)?$`;
+const addressPattern = `(附則)?第(${numeral})(${component})条(${component})(?:第(${numeral})項)?(?:第(${numeral})号(${component}))?$`;
 const address = new RegExp(`^${addressPattern}`, 'u');
 const trailingAddress = new RegExp(addressPattern, 'u');
 
@@ -126,16 +160,14 @@ export function parseAddress(
   input: string | z.output<typeof provisionInputSchema>,
 ): ProvisionAddress | undefined {
   if (typeof input !== 'string') {
-    if (input.item !== undefined && input.paragraph === undefined) return undefined;
     const article = String(input.article).normalize('NFKC');
-    if (
-      !branch.test(article) ||
-      article.split('_').some((part) => !Number.isSafeInteger(Number(part)))
-    )
+    const item = typeof input.item === 'string' ? input.item.normalize('NFKC') : input.item;
+    if (!isArticleNumber(article) || (typeof item === 'string' && !isItemBranch(item)))
       return undefined;
     return {
       ...input,
       article,
+      ...(item === undefined ? {} : { item }),
       scope: input.supplement === undefined ? 'main' : 'supplement',
     };
   }
@@ -144,19 +176,26 @@ export function parseAddress(
 }
 
 function parseAddressMatch(match: RegExpExecArray): ProvisionAddress | undefined {
-  const [, suppl, first, prefix, suffix, para, item] = match;
-  if (!first || (prefix && suffix) || (item && !para)) return undefined;
+  const [, suppl, first, prefix, suffix, para, item, itemSuffix] = match;
+  if (!first || (prefix && suffix)) return undefined;
   const numbers = [first, ...(prefix || suffix || '').split('の').slice(1)].map(
     parseJapaneseNumber,
   );
   const paragraph = para ? parseJapaneseNumber(para) : undefined;
   const itemNumber = item ? parseJapaneseNumber(item) : undefined;
-  if (numbers.some((number) => !number) || (para && !paragraph) || (item && !itemNumber))
+  const itemParts = (itemSuffix ?? '').split('の').slice(1).map(parseJapaneseNumber);
+  if (
+    numbers.some((number) => !number) ||
+    (para && !paragraph) ||
+    (item && !itemNumber) ||
+    itemParts.some((number) => !number)
+  )
     return undefined;
+  const itemAddress = itemParts.length ? [itemNumber, ...itemParts].join('_') : itemNumber;
   return {
     article: numbers.join('_'),
     scope: suppl ? 'supplement' : 'main',
     ...(paragraph ? { paragraph } : {}),
-    ...(itemNumber ? { item: itemNumber } : {}),
+    ...(itemAddress ? { item: itemAddress } : {}),
   };
 }

@@ -1,4 +1,7 @@
-/** Shared e-Gov wire schemas and normalized metadata contracts. */
+/**
+ * @fileoverview Shared e-Gov wire schemas and normalized metadata contracts.
+ * @module services/egov/types
+ */
 
 import { z } from '@cyanheads/mcp-ts-core';
 import { repealStatuses, revisionStatuses } from './reference.js';
@@ -56,59 +59,73 @@ export const rawRevisionSchema = z.object({
 });
 
 /** Stable law identifiers joined with metadata from the selected revision. */
-export const lawIdentitySchema = z.object({
-  law_id: lawIdSchema.describe('Stable e-Gov law ID.'),
-  law_num: z.string().describe('Published Japanese law number.'),
-  law_title: z.string().describe('Published Japanese title at the selected revision.'),
-  law_types: z
-    .array(z.string().describe('An e-Gov law type code.'))
-    .describe('Law type codes with compound types split.'),
-  promulgation_date: z.string().optional().describe('Original law promulgation date.'),
-  abbreviations: z
-    .array(z.string().describe('A published Japanese abbreviation.'))
-    .optional()
-    .describe('Published title abbreviations.'),
-  category: z.string().optional().describe('Japanese subject classification.'),
-  repeal_status: repealStatus
-    .optional()
-    .describe('Repeal or equivalent status at the selected revision.'),
-  repeal_date: z
-    .string()
-    .optional()
-    .describe('Date of repeal or e-Gov processing date, as labeled.'),
-  repeal_date_kind: z
-    .enum(['repeal_date', 'processing_date'])
-    .optional()
-    .describe('Meaning of the reported repeal date.'),
-  remain_in_force: z.boolean().optional().describe('Whether the law retains effect after repeal.'),
-});
+export const lawIdentitySchema = z
+  .object({
+    law_id: lawIdSchema.describe('Stable e-Gov law ID.'),
+    law_num: z.string().describe('Published Japanese law number.'),
+    law_title: z.string().describe('Japanese title at this revision.'),
+    law_types: z
+      .array(z.string().describe('e-Gov type code.'))
+      .describe('Law types, with compound types split.'),
+    promulgation_date: z.string().optional().describe('Original law promulgation date.'),
+    abbreviations: z
+      .array(z.string().describe('A published Japanese abbreviation.'))
+      .optional()
+      .describe('Published title abbreviations.'),
+    category: z.string().optional().describe('Japanese subject classification.'),
+    repeal_status: repealStatus
+      .optional()
+      .describe('Repeal or equivalent status at the selected revision.'),
+    repeal_date: z
+      .string()
+      .optional()
+      .describe('Date of repeal or e-Gov processing date, as labeled.'),
+    repeal_date_kind: z
+      .enum(['repeal_date', 'processing_date'])
+      .optional()
+      .describe('Meaning of the reported repeal date.'),
+    remain_in_force: z.boolean().optional().describe('Still effective after repeal.'),
+  })
+  .meta({ id: 'LawIdentity' });
 
 /** Revision identity and amendment metadata suitable for historical reads. */
-export const revisionRefSchema = z.object({
-  law_revision_id: revisionIdSchema.describe('Exact revision ID for reading this version.'),
-  current_revision_status: revisionStatus.describe('Enforcement status relative to the present.'),
-  updated: z.iso.datetime({ offset: true }).describe('Source timestamp for the revision metadata.'),
-  law_title: z.string().describe('Published title of the law in this revision.'),
-  amendment_law_id: z.string().optional().describe('Amending law ID.'),
-  amendment_law_num: z.string().optional().describe('Published amending law number.'),
-  amendment_law_title: z.string().optional().describe('Published amending law title.'),
-  amendment_promulgate_date: z
-    .string()
-    .optional()
-    .describe('Date the amending law was promulgated.'),
-  amendment_enforcement_date: z
-    .string()
-    .optional()
-    .describe('Reported amendment enforcement date.'),
-  amendment_scheduled_enforcement_date: z
-    .string()
-    .optional()
-    .describe('Provisional date assigned by e-Gov.'),
-  amendment_enforcement_comment: z
-    .string()
-    .optional()
-    .describe('Source explanation of amendment timing.'),
-});
+export const revisionRefSchema = z
+  .object({
+    law_revision_id: revisionIdSchema.describe('Exact revision ID for reading this version.'),
+    current_revision_status: revisionStatus.describe('Enforcement status relative to today.'),
+    updated: z.string().describe('Source metadata timestamp (ISO 8601 with offset).'),
+    law_title: z.string().describe('Published title at this revision.'),
+    amendment_law_id: z.string().optional().describe('Amending law ID.'),
+    amendment_law_num: z.string().optional().describe('Published amending law number.'),
+    amendment_law_title: z.string().optional().describe('Published amending law title.'),
+    amendment_promulgate_date: z
+      .string()
+      .optional()
+      .describe('Date the amending law was promulgated.'),
+    amendment_enforcement_date: z
+      .string()
+      .optional()
+      .describe(
+        'Reported enforcement date. Provisional when enforcement_date_placeholder is true.',
+      ),
+    amendment_scheduled_enforcement_date: z
+      .string()
+      .optional()
+      .describe(
+        'e-Gov’s placeholder enforcement date (擬似的な施行期日), not necessarily the actual date. Set while the date is not yet fixed, such as 政令で定める日.',
+      ),
+    amendment_enforcement_comment: z
+      .string()
+      .optional()
+      .describe('Source explanation of amendment timing.'),
+    enforcement_date_placeholder: z
+      .boolean()
+      .optional()
+      .describe(
+        'True when both dates carry e-Gov’s placeholder for an unfixed date. Omitted otherwise.',
+      ),
+  })
+  .meta({ id: 'LawRevision' });
 
 /** Normalized law identity. */
 export type LawIdentity = z.infer<typeof lawIdentitySchema>;
@@ -145,8 +162,15 @@ export function normalizeLaw(
   };
 }
 
-/** Keep confirmed and provisional dates distinct, without interpreting the ID's date component. */
+/**
+ * Keep reported and placeholder dates distinct, without interpreting the ID's date component.
+ * e-Gov sets `amendment_scheduled_enforcement_date` only for a pseudo date (擬似的な施行期日)
+ * and reports the same placeholder as `amendment_enforcement_date`; a different reported date
+ * is taken as fixed.
+ */
 export function normalizeRevision(revision: z.infer<typeof rawRevisionSchema>): RevisionRef {
+  const placeholder = revision.amendment_scheduled_enforcement_date;
+  const reported = revision.amendment_enforcement_date;
   return {
     law_revision_id: revision.law_revision_id,
     current_revision_status: revision.current_revision_status,
@@ -160,5 +184,7 @@ export function normalizeRevision(revision: z.infer<typeof rawRevisionSchema>): 
     amendment_scheduled_enforcement_date:
       revision.amendment_scheduled_enforcement_date || undefined,
     amendment_enforcement_comment: revision.amendment_enforcement_comment || undefined,
+    ...(placeholder &&
+      (!reported || reported === placeholder) && { enforcement_date_placeholder: true }),
   };
 }

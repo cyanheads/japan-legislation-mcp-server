@@ -8,9 +8,11 @@ import { JsonRpcErrorCode } from '@cyanheads/mcp-ts-core/errors';
 
 import {
   dateInRange,
+  echoedDate,
   optionalDate,
   pageSchema,
   paginate,
+  renderAppliedFilters,
 } from '@/services/catalog/catalog-filters.js';
 import { catalogRowSchema, snapshot } from '@/services/catalog/catalog-service.js';
 import {
@@ -50,17 +52,17 @@ const filters = z.object({
     'Latest promulgation date of the selected revision’s amendment, inclusive.',
   ),
   amendment_enforcement_from: optionalDate.describe(
-    'Earliest actual or explicitly scheduled amendment enforcement date, inclusive.',
+    'Earliest reported amendment enforcement date, inclusive. A date not yet fixed matches at e-Gov’s placeholder and is marked enforcement_date_placeholder.',
   ),
   amendment_enforcement_to: optionalDate.describe(
-    'Latest actual or explicitly scheduled amendment enforcement date, inclusive.',
+    'Latest reported amendment enforcement date, inclusive. A date not yet fixed matches at e-Gov’s placeholder and is marked enforcement_date_placeholder.',
   ),
   status: z
     .enum(['in_force', 'all', 'Repeal', 'Expire', 'Suspend', 'LossOfEffectiveness'])
     .default('in_force')
     .describe('Repeal status. in_force selects e-Gov status None in the selected view.'),
   asof: optionalDate.describe(
-    'ISO date for the historical or scheduled metadata view, from 2017-04-01. Omit for the default view.',
+    'ISO date for the historical or future metadata view, from 2017-04-01. Omit for the default view.',
   ),
   sort: z
     .enum(['law_number', 'promulgated', 'amended'])
@@ -109,18 +111,28 @@ export const searchLaws = tool('jplaw_search_laws', {
       .array(catalogRowSchema.describe('A law and its selected revision.'))
       .describe('Matching law identities and selected revisions.'),
     ...pageSchema.shape,
-    fetched_at: z.iso.datetime().describe('When this metadata snapshot finished loading.'),
+    fetched_at: z.string().describe('When this metadata snapshot finished loading, ISO 8601.'),
     attribution: z.string().describe('Source and reformatting credit.'),
   }),
   enrichment: {
-    applied_filters: filters.describe('Effective search filters and sort order.'),
+    applied_filters: filters
+      .extend({
+        promulgation_from: echoedDate,
+        promulgation_to: echoedDate,
+        amendment_promulgation_from: echoedDate,
+        amendment_promulgation_to: echoedDate,
+        amendment_enforcement_from: echoedDate,
+        amendment_enforcement_to: echoedDate,
+        asof: echoedDate,
+      })
+      .describe('Effective search filters and sort order.'),
     notice: z.string().optional().describe('Paging or empty-result guidance when applicable.'),
     truncated: z
       .boolean()
       .optional()
       .describe('Whether more matching laws can be read using next_offset.'),
   },
-  enrichmentTrailer: { applied_filters: { render: (value) => JSON.stringify(value) } },
+  enrichmentTrailer: { applied_filters: { render: renderAppliedFilters } },
   errors: [
     {
       reason: 'invalid_date_range',

@@ -1,6 +1,6 @@
 # japan-legislation-mcp-server - Directory Structure
 
-Generated on: 2026-11-30 18:17:34
+Generated on: 2026-11-30 20:44:00
 
 ```text
 japan-legislation-mcp-server/
@@ -135,6 +135,9 @@ japan-legislation-mcp-server/
 │   ├── prune-musl-packages.ts
 │   ├── release-github.ts
 │   └── tree.ts
+├── skills/
+│   └── japan-legislation-guide/
+│       └── SKILL.md
 ├── src/
 │   ├── mcp-server/
 │   │   ├── prompts/
@@ -161,7 +164,8 @@ japan-legislation-mcp-server/
 │   │   │   ├── reference.ts
 │   │   │   └── types.ts
 │   │   ├── keyword/
-│   │   │   └── keyword-service.ts
+│   │   │   ├── keyword-service.ts
+│   │   │   └── scoped-search.ts
 │   │   └── law/
 │   │       ├── law-index.ts
 │   │       ├── law-service.ts
@@ -171,16 +175,23 @@ japan-legislation-mcp-server/
 ├── tests/
 │   ├── catalog/
 │   │   └── catalog-contract.test.ts
+│   ├── egov/
+│   │   ├── egov-transport.test.ts
+│   │   └── list-reference.test.ts
 │   ├── fuzz/
 │   ├── integration/
 │   ├── keyword/
-│   │   ├── egov-transport.test.ts
 │   │   ├── find-subordinate-laws.test.ts
 │   │   ├── fixtures.ts
-│   │   ├── list-reference.test.ts
+│   │   ├── scoped-search.test.ts
 │   │   └── search-text.test.ts
 │   ├── law/
+│   │   ├── get-law-outline.test.ts
 │   │   └── law-contract.test.ts
+│   ├── mcp-server/
+│   │   └── tools/
+│   │       └── definitions/
+│   │           └── output-schemas.test.ts
 │   ├── prompts/
 │   ├── resources/
 │   ├── smoke/

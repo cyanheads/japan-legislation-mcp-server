@@ -13,7 +13,7 @@ import { downloadFormats, figureSchema } from '@/services/law/law-xml.js';
 export const getLaw = tool('jplaw_get_law', {
   title: 'Browse Japanese Law Text',
   description:
-    'Get a Japanese law outline or page through a selected part as complete text units. Pin law_revision_id and check updated when following next_offset.',
+    'Browse a whole-law or selected-part outline, optionally limited to headings, or read complete text units. Pin law_revision_id and keep the same part and view controls when following next_offset. Check updated for corrections.',
   annotations: { readOnlyHint: true, idempotentHint: true, openWorldHint: true },
   input: z.object({
     ...versionFields,
@@ -22,13 +22,25 @@ export const getLaw = tool('jplaw_get_law', {
       .trim()
       .optional()
       .describe(
-        'Omit for an outline. Use 全部 for whole-law text, a Japanese part label or structure path, or a canonical selector from this revision.',
+        'Japanese part label, structure path, or canonical selector from this revision. Use 全部 for the whole law.',
+      ),
+    view: z
+      .enum(['outline', 'text'])
+      .optional()
+      .describe(
+        'Defaults to an outline without part and text with part. Choose outline with part to browse its descendants, or text without part to read the whole law.',
+      ),
+    outline: z
+      .enum(['full', 'headings'])
+      .optional()
+      .describe(
+        'Outline detail level. Defaults to full. Use headings to omit article and paragraph detail. Applies only to outline views.',
       ),
     include_amendment_suppl: z
       .boolean()
       .default(false)
       .describe(
-        'Include amending supplementary provisions in whole-law text. Explicit supplement selections always include the selected supplement.',
+        'Include amending supplementary provisions in whole-law text. Outlines include them within the selected scope. Explicit supplement selections always include the selected supplement.',
       ),
     offset: z
       .int()
@@ -52,6 +64,10 @@ export const getLaw = tool('jplaw_get_law', {
         asof: z.string().optional().describe('Requested as-of date.'),
         part: z.string().optional().describe('Submitted part selector.'),
         selector: z.string().optional().describe('Canonical XML selector for the resolved part.'),
+        outline: z
+          .enum(['full', 'headings'])
+          .optional()
+          .describe('Requested outline detail level.'),
         include_amendment_suppl: z
           .boolean()
           .describe('Whether the view includes amendment supplements.'),
@@ -122,6 +138,14 @@ export const getLaw = tool('jplaw_get_law', {
       recovery: 'Call jplaw_get_law without part to get the available selectors.',
     },
     {
+      reason: 'missing_law',
+      code: JsonRpcErrorCode.ValidationError,
+      thrownBy: 'service',
+      when: 'Neither law nor law_revision_id was supplied.',
+      recovery:
+        'Call jplaw_get_law again with law (a law ID, number, title, or abbreviation) or a law_revision_id.',
+    },
+    {
       reason: 'conflicting_revision',
       code: JsonRpcErrorCode.ValidationError,
       thrownBy: 'service',
@@ -147,6 +171,7 @@ export const getLaw = tool('jplaw_get_law', {
   async handler(input, ctx) {
     const { offset, limit, include_amendment_suppl } = input;
     const part = input.part || undefined;
+    const view = input.view ?? (part ? 'text' : 'outline');
     if (part?.startsWith('LawBody') && !canonicalSelector.test(part))
       throw ctx.fail('invalid_part');
     const result = await document(input, ctx.signal);
@@ -158,7 +183,8 @@ export const getLaw = tool('jplaw_get_law', {
       part,
       offset,
       limit,
-      include_amendment_suppl: !part || include_amendment_suppl,
+      include_amendment_suppl: view === 'outline' || include_amendment_suppl,
+      ...(view === 'outline' && input.outline ? { outline: input.outline } : {}),
     };
     const page = (count: number, total: number) => ({
       count,
@@ -169,21 +195,9 @@ export const getLaw = tool('jplaw_get_law', {
         ? { guidance: 'Restart at offset zero to read the available entries.' }
         : {}),
     });
-    if (!part) {
-      const entries = index.outline();
-      const outline = entries.slice(offset, offset + limit);
-      return {
-        found: true,
-        ...base,
-        selection,
-        view: 'outline' as const,
-        outline,
-        ...page(outline.length, entries.length),
-      };
-    }
-    const match = index.select(part);
-    if (match.kind === 'invalid') throw ctx.fail('invalid_part');
-    if (match.kind === 'miss') {
+    const match = part || view === 'text' ? index.select(part ?? '全部') : undefined;
+    if (match?.kind === 'invalid') throw ctx.fail('invalid_part');
+    if (match?.kind === 'miss') {
       return {
         found: false,
         ...base,
@@ -194,13 +208,33 @@ export const getLaw = tool('jplaw_get_law', {
           'Call jplaw_get_law without part using this law_revision_id and choose a canonical selector.',
       };
     }
+    const selector = match?.node.entry.selector;
+    if (!match || view === 'outline') {
+      const entries = index
+        .outline()
+        .filter(
+          (entry) =>
+            (!selector || entry.ancestors.includes(selector)) &&
+            (input.outline !== 'headings' ||
+              !/^(?:Article|Paragraph|TOCArticle)$/u.test(entry.kind)),
+        );
+      const outline = entries.slice(offset, offset + limit);
+      return {
+        found: true,
+        ...base,
+        selection: selector ? { ...selection, selector } : selection,
+        view: 'outline' as const,
+        outline,
+        ...page(outline.length, entries.length),
+      };
+    }
     const { units, total } = index.textUnits(match.node, include_amendment_suppl, offset, limit);
     return {
       found: true,
       ...base,
       selection: {
         ...selection,
-        selector: match.node.entry.selector,
+        selector,
         include_amendment_suppl: include_amendment_suppl || index.isAmendmentSupplement(match.node),
       },
       view: 'text' as const,
@@ -208,4 +242,5 @@ export const getLaw = tool('jplaw_get_law', {
       ...page(units.length, total),
     };
   },
+  format: (result) => [{ type: 'text', text: JSON.stringify(result) }],
 });

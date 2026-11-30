@@ -125,7 +125,16 @@ async function page(query: KeywordQuery, offset: number, limit: number, signal: 
   return { hits, next: next_offset ?? null, total: total_count };
 }
 
-/** An optional section filter operates on upstream snippet offsets. A timed-out page is retried from its starting offset by the caller. */
+/** e-Gov's largest keyword page, in sentences. */
+const maxPageSize = 1000;
+
+/**
+ * Fill `limit` hits from upstream snippet offsets, applying the optional section filter and the
+ * compound law-type check locally. When either can drop sentences, every request asks for a full
+ * page so sparse matches cost few round trips; a page that holds more matches than needed ends at
+ * the first unconsumed sentence, whose offset is the page offset plus its flattened index.
+ * A timed-out page is retried from its starting offset by the caller.
+ */
 export async function scan(
   query: KeywordQuery,
   sections: readonly string[] | undefined,
@@ -137,6 +146,8 @@ export async function scan(
   const hits: Hit[] = [];
   let next: number | null = offset;
   let total: number | undefined;
+  const filtersLocally =
+    Boolean(sections?.length) || Boolean(query.law_types?.some((type) => type.includes(',')));
   const timer = AbortSignal.timeout(44_000);
   const deadline = AbortSignal.any([signal, timer]);
   while (next !== null && hits.length < limit) {
@@ -145,9 +156,16 @@ export async function scan(
       break;
     }
     try {
-      const result = await page(query, next, Math.min(1000, limit - hits.length), deadline);
+      const pageOffset: number = next;
+      const size = filtersLocally ? maxPageSize : Math.min(maxPageSize, limit - hits.length);
+      const result = await page(query, pageOffset, size, deadline);
       total ??= result.total;
-      for (const hit of result.hits) {
+      next = result.next;
+      for (const [index, hit] of result.hits.entries()) {
+        if (hits.length === limit) {
+          next = pageOffset + index;
+          break;
+        }
         if (sections?.length && !sections.includes(hit.snippet.section)) continue;
         // A comma in e-Gov's query means OR, even when the caller requested a compound Potsdam type.
         if (
@@ -159,7 +177,6 @@ export async function scan(
           continue;
         hits.push(hit);
       }
-      next = result.next;
     } catch (error) {
       signal.throwIfAborted();
       if (timer.aborted) break;

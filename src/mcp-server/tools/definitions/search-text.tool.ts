@@ -1,12 +1,15 @@
 /**
- * @fileoverview Search Japanese statutory text with section-filtered snippet pagination.
+ * @fileoverview Search Japanese statutory previews or addressable text within a pinned revision.
  * @module mcp-server/tools/definitions/search-text
  */
 import { tool, z } from '@cyanheads/mcp-ts-core';
 import { JsonRpcErrorCode } from '@cyanheads/mcp-ts-core/errors';
+import { echoedDate } from '@/services/catalog/catalog-filters.js';
 import { categoryCodeSchema, coverageFloor, lawTypeSchema } from '@/services/egov/reference.js';
 import { attribution, lawIdentitySchema, revisionRefSchema } from '@/services/egov/types.js';
 import { previewSchema, scan } from '@/services/keyword/keyword-service.js';
+import { scopedMatchSchema, searchScopedProvisions } from '@/services/keyword/scoped-search.js';
+import { document, versionFields } from '@/services/law/law-service.js';
 
 const queryFields = {
   keyword: z
@@ -14,16 +17,16 @@ const queryFields = {
     .trim()
     .min(1)
     .describe(
-      'Japanese body text. Join terms by space (AND), | (OR), or ! (NOT), or use * and ? wildcards.',
+      'Japanese body text. Across laws use space (AND), | (OR), ! (NOT), grouping, or * and ? wildcards. In one revision, join literal terms by whitespace (AND within one provision).',
     ),
   law_types: z
     .array(lawTypeSchema.describe('An e-Gov law type.'))
     .optional()
-    .describe('Limit searches to these law types.'),
+    .describe('Cross-law filter for law types.'),
   categories: z
     .array(categoryCodeSchema.describe('A three-digit category code.'))
     .optional()
-    .describe('Category codes from jplaw_list_reference.'),
+    .describe('Cross-law filter for category codes from jplaw_list_reference.'),
   sections: z
     .array(
       z
@@ -38,7 +41,7 @@ const queryFields = {
         .describe('Section label.'),
     )
     .optional()
-    .describe('Retain snippets in these sections, scanning subsequent pages as needed.'),
+    .describe('Cross-law snippet sections. The search scans later pages to fill the limit.'),
   asof: z
     .union([z.literal(''), z.iso.date().describe('ISO calendar date.')])
     .optional()
@@ -52,38 +55,81 @@ const groupSchema = z
   })
   .describe('One law revision with matching previews.');
 
+const scopedSchema = z
+  .discriminatedUnion('found', [
+    z
+      .object({
+        found: z.literal(true).describe('The law revision resolved.'),
+        law: lawIdentitySchema.describe('Law selected for the search.'),
+        revision: revisionRefSchema.describe('Exact revision searched.'),
+        matches: z.array(scopedMatchSchema).describe('Matching provisions in source order.'),
+        total_count: z.int().nonnegative().describe('Matching provisions before paging.'),
+      })
+      .describe('Search completed against a resolved revision.'),
+    z
+      .object({
+        found: z.literal(false).describe('The law or revision did not resolve uniquely.'),
+        candidates: z
+          .array(lawIdentitySchema.describe('One equally exact law match.'))
+          .optional()
+          .describe('Equally exact law matches.'),
+        guidance: z.string().describe('How to select the law or revision.'),
+      })
+      .describe('The requested law or revision could not be selected.'),
+  ])
+  .optional()
+  .describe('Result when searching one law revision.');
+
 export const searchText = tool('jplaw_search_text', {
   title: 'Search Japanese Law Text',
   description:
-    'Search Japanese statute text and return highlighted previews grouped by law. Use sections to restrict matches and next_offset to continue. For exact article text, use jplaw_get_law or jplaw_get_provision.',
+    'Search Japanese statutes across laws for highlighted previews grouped by law. Filter with sections and continue with next_offset and the same filters. Read exact text with jplaw_get_law or jplaw_get_provision. Supply law or law_revision_id for literal search within a paragraph and its items, or an article with no addressable paragraphs. Reopen a scoped match using its address and revision ID. Pin that revision for scoped paging and restart if revision.updated changes.',
   annotations: { readOnlyHint: true, idempotentHint: true, openWorldHint: true },
   input: z.object({
     ...queryFields,
+    law: versionFields.law.describe(
+      'Exact law ID, Japanese number, title, or abbreviation for scoped search.',
+    ),
+    law_revision_id: versionFields.law_revision_id.describe(
+      'Exact revision ID for scoped search. Mutually exclusive with asof.',
+    ),
     offset: z
       .int()
       .nonnegative()
       .default(0)
-      .describe('Upstream snippet offset; pass the previous next_offset.'),
+      .describe('Upstream snippet or scoped match offset. Pass the previous next_offset.'),
     limit: z
       .int()
       .positive()
       .default(25)
       .meta({ maximum: 1000 })
-      .describe('Maximum matching snippets per page. Values above 1000 are served at 1000.'),
+      .describe(
+        'Maximum snippets or scoped matches per page. Values above 1000 are served at 1000.',
+      ),
   }),
   output: z.object({
     groups: z
       .array(groupSchema)
-      .describe('Matches grouped by law and revision in upstream law-ID order.'),
-    query: z.object(queryFields).describe('Applied search expression, filters and date.'),
-    offset: z.int().describe('Requested upstream offset.'),
-    limit: z.int().describe('Effective snippet limit.'),
-    count: z.int().describe('Matching snippets on this page.'),
-    truncated: z.boolean().describe('Whether the upstream search has a continuation.'),
+      .describe(
+        'Cross-law previews grouped by law and revision in law-ID order. Empty in scoped mode.',
+      ),
+    scoped: scopedSchema,
+    query: z
+      .object({
+        ...queryFields,
+        asof: echoedDate,
+        law: z.string().optional().describe('Exact law selector requested for scoped search.'),
+        law_revision_id: z.string().optional().describe('Revision ID requested for scoped search.'),
+      })
+      .describe('Applied search expression, filters and date.'),
+    offset: z.int().describe('Requested offset.'),
+    limit: z.int().describe('Effective page limit.'),
+    count: z.int().describe('Snippets or scoped matches on this page.'),
+    truncated: z.boolean().describe('Whether this search has a continuation.'),
     next_offset: z
       .int()
       .nullable()
-      .describe('Next upstream snippet offset, or null when exhausted.'),
+      .describe('Next upstream snippet or scoped match offset, or null when exhausted.'),
     upstream_total_count: z
       .int()
       .optional()
@@ -91,11 +137,11 @@ export const searchText = tool('jplaw_search_text', {
     incomplete: z
       .boolean()
       .describe(
-        'True if the scan reached its deadline. Continue with next_offset and the same filters.',
+        'True if a cross-law scan reached its deadline. Continue with next_offset and the same filters.',
       ),
     notices: z
       .array(z.string().describe('Interpretation or continuation note.'))
-      .describe('Guidance on previews and filtering.'),
+      .describe('Guidance on search interpretation or continuation.'),
     attribution: z.string().describe('Source credit and processing statement.'),
   }),
   errors: [
@@ -105,6 +151,26 @@ export const searchText = tool('jplaw_search_text', {
       when: 'A wildcard expression contains whitespace, parentheses, ! or |.',
       recovery:
         'Call jplaw_list_reference with topic keyword_syntax before retrying jplaw_search_text.',
+    },
+    {
+      reason: 'invalid_scoped_keyword_syntax',
+      code: JsonRpcErrorCode.ValidationError,
+      when: 'A scoped keyword uses |, !, parentheses, * or ?.',
+      recovery:
+        'Use literal terms separated by whitespace, or omit the law selectors for e-Gov syntax.',
+    },
+    {
+      reason: 'scoped_search_filters',
+      code: JsonRpcErrorCode.ValidationError,
+      when: 'A scoped search supplies nonempty sections, law_types or categories.',
+      recovery: 'Remove sections, law_types and categories for a single-law search.',
+    },
+    {
+      reason: 'conflicting_revision',
+      code: JsonRpcErrorCode.ValidationError,
+      thrownBy: 'service',
+      when: 'Both asof and law_revision_id are supplied, or law and law_revision_id identify different laws.',
+      recovery: 'Supply one version selector and confirm the revision belongs to the selected law.',
     },
     {
       reason: 'asof_before_coverage',
@@ -120,12 +186,63 @@ export const searchText = tool('jplaw_search_text', {
       recovery: 'Call jplaw_list_reference with topic upstream_errors to check the reported code.',
     },
   ],
-  async handler({ offset, limit: requested, asof, ...fields }, ctx) {
+  async handler({ offset, limit: requested, asof, law, law_revision_id, ...fields }, ctx) {
     if (asof && asof < coverageFloor) throw ctx.fail('asof_before_coverage');
+    const limit = Math.min(requested, 1000);
+    if (law || law_revision_id) {
+      if (/[|!()*?]/u.test(fields.keyword)) throw ctx.fail('invalid_scoped_keyword_syntax');
+      if (fields.sections?.length || fields.law_types?.length || fields.categories?.length)
+        throw ctx.fail('scoped_search_filters');
+      const result = await document({ law, law_revision_id, asof }, ctx.signal);
+      const query = {
+        keyword: fields.keyword,
+        ...(law ? { law } : {}),
+        ...(law_revision_id ? { law_revision_id } : {}),
+        ...(asof ? { asof } : {}),
+      };
+      const base = { groups: [], query, offset, limit, incomplete: false, attribution };
+      if (!result.found) {
+        const { candidates, guidance } = result;
+        return {
+          ...base,
+          scoped: { found: false as const, candidates, guidance },
+          count: 0,
+          truncated: false,
+          next_offset: null,
+          notices: [],
+        };
+      }
+      const { matches, total } = searchScopedProvisions(
+        result.index,
+        fields.keyword,
+        offset,
+        limit,
+        ctx.signal,
+      );
+      const next = offset + matches.length < total ? offset + matches.length : null;
+      const notices: string[] = [];
+      if (requested > limit) notices.push('Each scoped page serves up to 1000 matches.');
+      if (!total) notices.push('No provisions match all terms in this revision.');
+      if (offset > 0 && offset >= total)
+        notices.push('Restart at offset zero to read available matches.');
+      return {
+        ...base,
+        scoped: {
+          found: true as const,
+          law: result.law,
+          revision: result.revision,
+          matches,
+          total_count: total,
+        },
+        count: matches.length,
+        truncated: next !== null,
+        next_offset: next,
+        notices,
+      };
+    }
     if (/[*?]/u.test(fields.keyword) && /[\s!|()]/u.test(fields.keyword))
       throw ctx.fail('invalid_keyword_syntax');
     const query = { ...fields, ...(asof ? { asof } : {}) };
-    const limit = Math.min(requested, 1000);
     const { hits, next, total, incomplete } = await scan(
       query,
       fields.sections,

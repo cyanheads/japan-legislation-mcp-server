@@ -9,6 +9,7 @@ import { runToolContract } from '@cyanheads/mcp-ts-core/testing';
 import { afterEach, beforeEach, expect, it, vi } from 'vitest';
 import type { getLaw } from '@/mcp-server/tools/definitions/get-law.tool.js';
 import type { getProvision } from '@/mcp-server/tools/definitions/get-provision.tool.js';
+import type { rawRevisionSchema } from '@/services/egov/types.js';
 import {
   expectError,
   expectJsonResult,
@@ -75,7 +76,7 @@ const lawBody = `
 <AppdxTable Num="1"><AppdxTableTitle>別表第一</AppdxTableTitle><TableStruct><TableStructTitle>表題</TableStructTitle><Table><TableHeaderRow><TableHeaderColumn>項目</TableHeaderColumn></TableHeaderRow><TableRow><TableColumn rowspan="2">甲 &amp; 乙</TableColumn><TableColumn><FigStruct><Fig src="./図版/図 1&amp;2.png"/></FigStruct></TableColumn></TableRow><TableRow><TableColumn>次行</TableColumn></TableRow></Table></TableStruct></AppdxTable>
 `;
 
-function wireText(body = lawBody, metadata: Partial<typeof current.revision_info> = {}) {
+function wireText(body = lawBody, metadata: Partial<z.input<typeof rawRevisionSchema>> = {}) {
   return {
     law_info: current.law_info,
     revision_info: { ...current.revision_info, updated, ...metadata },
@@ -222,6 +223,182 @@ it('uses document occurrences for original and amendment supplements', async () 
   );
 });
 
+it('keeps article and paragraph reads distinct when an article has multiple paragraphs', async () => {
+  const body = `<MainProvision><Article Num="1"><ArticleTitle>第一条</ArticleTitle>
+<Paragraph Num="1"><ParagraphNum/><ParagraphSentence><Sentence>第一項本文。</Sentence></ParagraphSentence></Paragraph>
+<Paragraph Num="2"><ParagraphNum>２</ParagraphNum><ParagraphSentence><Sentence>第二項本文。</Sentence></ParagraphSentence></Paragraph>
+</Article></MainProvision>`;
+  stubFetch(() => Response.json(wireText(body)));
+  const full = await runToolContract(provision, {
+    law_revision_id: revision,
+    provisions: ['第一条', '第一条第二項'],
+  });
+  expectJsonResult(full, {
+    provisions: [
+      { selector: `${main}/Article[1]`, markdown: expect.stringContaining('第一項本文。') },
+      { selector: `${main}/Article[1]/Paragraph[2]`, markdown: '２\n\n第二項本文。' },
+    ],
+  });
+  expect(full.structuredContent).not.toHaveProperty('deferred');
+  expect(full.structuredContent).not.toHaveProperty('notice');
+});
+
+it('infers a sole first paragraph only when an item is requested', async () => {
+  const body = lawBody.replace(
+    '<Article Num="5:7"',
+    `<Article Num="8"><ArticleTitle>第八条</ArticleTitle>
+<Paragraph Num="1"><ParagraphNum/><Item Num="1"><ItemTitle>一</ItemTitle></Item></Paragraph>
+<Paragraph Num="2"><ParagraphNum>２</ParagraphNum><Item Num="1"><ItemTitle>一</ItemTitle></Item></Paragraph>
+</Article><Article Num="5:7"`,
+  );
+  stubFetch(() => Response.json(wireText(body)));
+  const item = {
+    status: 'found',
+    selector: `${article}/Paragraph[1]/Item[1]`,
+    canonical_address: { scope: 'main', article: '4_3_2', paragraph: 1, item: 1 },
+  };
+  expectJsonResult(
+    await runToolContract(provision, {
+      law_revision_id: revision,
+      provisions: [
+        '第四条の三の二第一号',
+        { article: '4_3_2', item: 1 },
+        '第四条の三の二第一項第一号',
+        '第八条第一号',
+        '第六条第一号',
+      ],
+    }),
+    {
+      provisions: [
+        { ...item, submitted: '第四条の三の二第一号' },
+        { ...item, submitted: { article: '4_3_2', item: 1 } },
+        item,
+        {
+          status: 'not_found',
+          canonical_address: { scope: 'main', article: '8', item: 1 },
+          guidance: expect.stringContaining('項'),
+        },
+        { status: 'deleted', deletion_label: '第五条から第七条まで削除' },
+      ],
+    },
+  );
+});
+
+it('returns complete text when duplicate branch numbers would reopen a different child', async () => {
+  const repeated = ['最初', '次']
+    .map(
+      (marker) =>
+        `<Item Num="3_2"><ItemSentence><Sentence>${marker}${'語'.repeat(6000)}</Sentence></ItemSentence></Item>`,
+    )
+    .join('');
+  const body = lawBody.replace('<AmendProvision>', `${repeated}<AmendProvision>`);
+  stubFetch(() => Response.json(wireText(body)));
+  const result = await runToolContract(provision, {
+    law: lawId,
+    provisions: ['第四条の三の二第一項'],
+  });
+  expectJsonResult(result, {
+    provisions: [{ status: 'found', markdown: expect.stringContaining('最初') }],
+  });
+  expectJsonResult(result, { provisions: [{ markdown: expect.stringContaining('次') }] });
+});
+
+it('round-trips branch items in a large outline by address and by selector', async () => {
+  const large = '𠮷'.repeat(12001);
+  const body = lawBody.replace(
+    '<AmendProvision>',
+    `<Item Num="1_2_3"><ItemTitle>一の二の三</ItemTitle><ItemSentence><Sentence>${large}</Sentence></ItemSentence></Item><AmendProvision>`,
+  );
+  stubFetch(() => Response.json(wireText(body)));
+  const query = { law_revision_id: revision };
+  const paragraph = `${article}/Paragraph[1]`;
+  const address = { article: '4_3_2', paragraph: 1, item: '1_2_3' };
+  const selector = `${paragraph}/Item[2]`;
+  expectJsonResult(
+    await runToolContract(provision, { ...query, provisions: ['第四条の三の二第一項'] }),
+    {
+      provisions: [
+        {
+          status: 'outline',
+          children: [
+            {
+              address: { article: '4_3_2', paragraph: 1, item: 1 },
+              selector: `${paragraph}/Item[1]`,
+            },
+            { address, selector },
+          ],
+        },
+      ],
+    },
+  );
+  const found = {
+    status: 'found',
+    selector,
+    canonical_address: { ...address, scope: 'main' },
+    markdown: `一の二の三\n\n${large}`,
+  };
+  expectJsonResult(
+    await runToolContract(provision, {
+      ...query,
+      provisions: ['第四条の三の二第一項第一号の二の三', address, '第四条の三の二第一号の二の三'],
+    }),
+    { provisions: [found, found, found] },
+  );
+  expectJsonResult(await runToolContract(law, { ...query, part: selector }), {
+    units: [
+      { selector: `${selector}/ItemTitle[1]`, markdown: '一の二の三' },
+      { selector: `${selector}/ItemSentence[1]`, markdown: large },
+    ],
+  });
+});
+
+it('defers the provision suffix and validates its address syntax when resumed', async () => {
+  const fetchMock = stubFetch((url) => {
+    expectTextRequest(url, revision);
+    return Response.json(wireText());
+  });
+  const query = { law_revision_id: revision };
+  const batch = ['第四条の三の二', ...Array<string>(9).fill('第五条')];
+  const deferred = [{ article: '４_３_２' }, 'invalid'];
+  const result = await runToolContract(provision, {
+    ...query,
+    provisions: [...batch, ...deferred],
+  });
+  expectJsonResult(
+    result,
+    { deferred, provisions: batch.map((submitted) => ({ submitted })), revision: query },
+    'Processed 10 of 12 provisions. Call again with deferred and the returned law_revision_id.',
+  );
+  const resumed = await runToolContract(provision, { ...query, provisions: deferred });
+  expectError(resumed, JsonRpcErrorCode.ValidationError, 'Provision 2 has an invalid address.');
+  expect(resumed.structuredContent).toMatchObject({
+    error: { data: { reason: 'invalid_provision_address' } },
+  });
+  expect(fetchMock).toHaveBeenCalledOnce();
+});
+
+it('does not issue a provision continuation when there is no pinned revision', async () => {
+  const fetchMock = stubFetch(() =>
+    Response.json({ code: '404004', message: 'No such revision.' }, { status: 404 }),
+  );
+  const batch = Array<string>(11).fill('第一条');
+  const args = { law_revision_id: revision, provisions: batch };
+  const invalid = await runToolContract(provision, {
+    ...args,
+    provisions: [...batch, { article: 1, item: 0 }],
+  });
+  expectError(invalid, JsonRpcErrorCode.InvalidParams, 'item');
+  expect(fetchMock).not.toHaveBeenCalled();
+  const missing = await runToolContract(provision, args);
+  expectJsonResult(missing, {
+    found: false,
+    guidance: expect.stringContaining('jplaw_search_laws'),
+  });
+  expect(missing.structuredContent).not.toHaveProperty('deferred');
+  expect(missing.structuredContent).not.toHaveProperty('notice');
+  expect(fetchMock).toHaveBeenCalledOnce();
+});
+
 it('offers actual body selectors, unmatched TOC entries, and separately reachable appendix text', async () => {
   stubFetch((url) => {
     expectTextRequest(url, revision);
@@ -364,6 +541,7 @@ it('fills scheduled revision metadata from the matching history row only', async
       updated,
       amendment_scheduled_enforcement_date: '2033-01-01',
       amendment_enforcement_comment: '施行日は政令で定める。',
+      enforcement_date_placeholder: true,
     },
   });
   expect(result.structuredContent).not.toHaveProperty(
@@ -371,6 +549,74 @@ it('fills scheduled revision metadata from the matching history row only', async
     expect.anything(),
   );
   expect(fetchMock).toHaveBeenCalledTimes(2);
+});
+
+it('keeps a text revision’s enforcement date when history reports a different placeholder', async () => {
+  const pending = wireText(lawBody, {
+    current_revision_status: 'UnEnforced',
+    amendment_enforcement_date: '2028-01-01',
+  });
+  stubFetch((url) => {
+    if (url.pathname.startsWith('/api/2/law_data/')) return Response.json(pending);
+    return Response.json({
+      law_info: current.law_info,
+      revisions: [
+        {
+          ...pending.revision_info,
+          amendment_enforcement_date: '2028-02-01',
+          amendment_scheduled_enforcement_date: '2028-02-01',
+          amendment_enforcement_comment: '政令で定める日',
+        },
+      ],
+    });
+  });
+  const result = await runToolContract(law, { law: lawId });
+  expectJsonResult(result, { revision: { amendment_enforcement_date: '2028-01-01', updated } });
+  const actual = law.output.parse(result.structuredContent).revision;
+  expect(actual?.enforcement_date_placeholder).toBeUndefined();
+  expect(actual?.amendment_scheduled_enforcement_date).toBeUndefined();
+  expect(actual?.amendment_enforcement_comment).toBeUndefined();
+});
+
+it('marks a future-dated read whose enforcement date is e-Gov’s placeholder', async () => {
+  const pending = revisionId(lawId, '20280716');
+  const placeholder = {
+    current_revision_status: 'UnEnforced',
+    amendment_enforcement_date: '2028-07-16',
+    amendment_scheduled_enforcement_date: '2028-07-16',
+    amendment_enforcement_comment: '公布の日から起算して二年を超えない範囲内において政令で定める日',
+  } as const;
+  const fixed = {
+    law_revision_id: revisionId(lawId, '20270401'),
+    current_revision_status: 'UnEnforced',
+    amendment_enforcement_date: '2027-04-01',
+  } as const;
+  const fetchMock = stubFetch((url) => {
+    if (url.pathname === `/api/2/law_revisions/${lawId}`) {
+      return Response.json({
+        law_info: current.law_info,
+        revisions: [{ ...current.revision_info, ...fixed }, current.revision_info],
+      });
+    }
+    const date = url.searchParams.get('asof') ?? undefined;
+    expectTextRequest(url, lawId, date);
+    return Response.json(
+      date === '2028-08-01'
+        ? wireText(lawBody, { law_revision_id: pending, ...placeholder })
+        : wireText(lawBody, fixed),
+    );
+  });
+  expectJsonResult(await runToolContract(law, { law: lawId, asof: '2028-08-01' }), {
+    revision: { law_revision_id: pending, ...placeholder, enforcement_date_placeholder: true },
+    selection: { asof: '2028-08-01' },
+  });
+  const fixedRead = await runToolContract(law, { law: lawId, asof: '2027-04-01' });
+  expectJsonResult(fixedRead, { revision: fixed });
+  expect(fixedRead.structuredContent).not.toHaveProperty(
+    'revision.enforcement_date_placeholder',
+    expect.anything(),
+  );
+  expect(fetchMock).toHaveBeenCalledTimes(3);
 });
 
 it('recursively expands oversized text and keeps every leaf reachable in document order', async () => {
@@ -630,14 +876,14 @@ it('returns zero counts, an empty outline and text page, and a revision lookup m
   });
 });
 
-it.each([0, 11])('rejects a provision batch of %i inputs before fetching', async (count) => {
+it('rejects an empty provision batch before fetching', async () => {
   const fetchMock = stubFetch(() => {
     throw new Error('Unexpected fetch');
   });
   expectError(
     await runToolContract(provision, {
       law_revision_id: revision,
-      provisions: Array.from({ length: count }, () => '第一条'),
+      provisions: [],
     }),
     JsonRpcErrorCode.InvalidParams,
     'provisions',
@@ -677,7 +923,7 @@ it('includes stable error reasons and recovery hints on both surfaces', async ()
   });
   const invalidAddress = await runToolContract(provision, {
     law_revision_id: revision,
-    provisions: ['第一条第一号'],
+    provisions: ['第一条第零号'],
   });
   const addressHint =
     'Call jplaw_list_reference with topic provision_addresses for valid address forms.';
@@ -703,6 +949,11 @@ it('includes stable error reasons and recovery hints on both surfaces', async ()
       reason: 'asof_before_coverage',
       hint: 'Call jplaw_list_reference with topic coverage for the earliest supported date.',
     },
+    {
+      input: { law: '', law_revision_id: '' },
+      reason: 'missing_law',
+      hint: 'Call jplaw_get_law again with law (a law ID, number, title, or abbreviation) or a law_revision_id.',
+    },
   ];
   const noFetch = stubFetch(() => {
     throw new Error('Unexpected fetch');
@@ -714,6 +965,13 @@ it('includes stable error reasons and recovery hints on both surfaces', async ()
       error: { data: { reason, recovery: { hint } } },
     });
   }
+  const missingHint =
+    'Call jplaw_get_provision again with law (a law ID, number, title, or abbreviation) or a law_revision_id.';
+  const missing = await runToolContract(provision, { provisions: ['第一条'] });
+  expectError(missing, JsonRpcErrorCode.ValidationError, missingHint);
+  expect(missing.structuredContent).toMatchObject({
+    error: { data: { reason: 'missing_law', recovery: { hint: missingHint } } },
+  });
   expectError(
     await runToolContract(law, { law: lawId, asof: '2025-02-30' }),
     JsonRpcErrorCode.InvalidParams,

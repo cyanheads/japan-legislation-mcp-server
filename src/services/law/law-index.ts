@@ -5,11 +5,24 @@
 import { z } from '@cyanheads/mcp-ts-core';
 import type { Element } from '@xmldom/xmldom';
 import { elements, type Figure, renderXml } from './law-xml.js';
-import { numeral, type ProvisionAddress, parseJapaneseNumber } from './provision-address.js';
+import {
+  isArticleNumber,
+  isItemBranch,
+  numeral,
+  type ProvisionAddress,
+  parseJapaneseNumber,
+} from './provision-address.js';
 
 const characterBudget = 12000;
 const headings = new Set(['Part', 'Chapter', 'Section', 'Subsection', 'Division']);
 const mainContainers = new Set([...headings, 'MainProvision']);
+const defaultLabels = new Map([
+  ['TOC', '目次'],
+  ['MainProvision', '本則'],
+  ['Preamble', '前文'],
+  ['EnactStatement', '制定文'],
+  ['LawBody', '全部'],
+]);
 const appendix = /^(?:SupplProvision)?Appdx(?!.*Title$)/u;
 /** Revision-relative paths emitted by the XML index. */
 export const canonicalSelector = /^LawBody\[1\](?:\/[A-Za-z][A-Za-z0-9]*\[[1-9]\d*\])*$/u;
@@ -99,14 +112,8 @@ function indexedEntry(element: Element, selector: string, ancestors: string[]): 
   const label =
     text(title) ??
     text(child(element, `${kind}Num`)) ??
-    (num ? `${num}` : undefined) ??
-    new Map([
-      ['TOC', '目次'],
-      ['MainProvision', '本則'],
-      ['Preamble', '前文'],
-      ['EnactStatement', '制定文'],
-      ['LawBody', '全部'],
-    ]).get(kind) ??
+    (num || undefined) ??
+    defaultLabels.get(kind) ??
     kind;
   const entry = { selector, kind, label, ancestors };
   const caption = text(child(element, `${kind}Caption`));
@@ -132,15 +139,25 @@ function indexedEntry(element: Element, selector: string, ancestors: string[]): 
   };
 }
 
-function directlyAddressable(
-  node: IndexedNode,
-  kind: 'Paragraph' | 'Item',
-  num?: number,
-): IndexedNode[] {
-  return node.children.filter((child) => {
-    if (child.entry.kind !== kind) return false;
-    const value = Number(child.element.getAttribute('Num'));
-    return Number.isSafeInteger(value) && value > 0 && (num === undefined || num === value);
+function numberedParagraphs(paragraphs: IndexedNode[]) {
+  return paragraphs.flatMap((node) => {
+    const number = Number(node.element.getAttribute('Num'));
+    return Number.isSafeInteger(number) && number > 0 ? [{ node, number }] : [];
+  });
+}
+
+function directParagraphs(node: IndexedNode) {
+  return node.children.filter(({ entry }) => entry.kind === 'Paragraph');
+}
+
+function numberedItems(paragraph: IndexedNode) {
+  return paragraph.children.flatMap((node) => {
+    if (node.entry.kind !== 'Item') return [];
+    const raw = node.element.getAttribute('Num') ?? '';
+    const number: number | string = isItemBranch(raw) ? raw : Number(raw);
+    return typeof number === 'string' || (Number.isSafeInteger(number) && number > 0)
+      ? [{ node, number }]
+      : [];
   });
 }
 
@@ -196,6 +213,11 @@ export class LawIndex {
   private readonly outlineNodes: IndexedNode[] = [];
   private readonly main: OperativeScope = { articles: new Map(), ranges: [] };
   private readonly supplements: OperativeScope[] = [];
+  private readonly operativeArticles: {
+    node: IndexedNode;
+    article: string;
+    scope: OperativeScope;
+  }[] = [];
   private readonly attachments: ReadonlyMap<string, Figure>;
   private readonly revision: string;
 
@@ -255,7 +277,10 @@ export class LawIndex {
         if (!num) return;
         const [start, end] = num.split(':');
         if (start && end && node.entry.deletion_label) scope.ranges.push({ start, end, node });
-        else scope.articles.set(num, node);
+        else {
+          scope.articles.set(num, node);
+          this.operativeArticles.push({ node, article: num, scope });
+        }
       } else if (mainContainers.has(kind) || kind === 'SupplProvision') {
         if (headings.has(kind) && scope === this.main) {
           const entries = tocHeadings.get(matchKey(node));
@@ -314,6 +339,36 @@ export class LawIndex {
   /** Entries from the body plus TOC entries that have no matching body heading. */
   outline(): OutlineEntry[] {
     return this.outlineNodes.map((node) => node.entry);
+  }
+
+  /** Yield addressable operative text units in document order, pinned to their supplement. */
+  *searchableProvisions() {
+    for (const { node, article, scope } of this.operativeArticles) {
+      if (
+        node.entry.deletion_label ||
+        scope.articles.get(article) !== node ||
+        !isArticleNumber(article)
+      )
+        continue;
+      const address = { article, ...(scope.occurrence && { supplement: scope.occurrence }) };
+      const articleLabel = node.entry.label;
+      const paragraphs = numberedParagraphs(directParagraphs(node));
+      if (!paragraphs.length) {
+        yield { element: node.element, selector: node.entry.selector, articleLabel, address };
+        continue;
+      }
+      const seen = new Set<number>();
+      for (const { node: paragraph, number } of paragraphs) {
+        if (seen.has(number)) continue;
+        seen.add(number);
+        yield {
+          element: paragraph.element,
+          selector: paragraph.entry.selector,
+          articleLabel,
+          address: { ...address, paragraph: number },
+        };
+      }
+    }
   }
 
   /** Determine whether a selected part is in an amending supplement. */
@@ -380,7 +435,9 @@ export class LawIndex {
         : address.supplement === undefined
           ? this.supplements.filter((scope) => !scope.amendment)
           : this.supplements.filter((scope) => scope.occurrence === address.supplement);
-    return scopes.flatMap((scope) => {
+    const matches: { node: IndexedNode; address: ProvisionAddress }[] = [];
+    let needsParagraph = false;
+    for (const scope of scopes) {
       const node =
         scope.articles.get(address.article) ??
         scope.ranges.find(
@@ -388,43 +445,59 @@ export class LawIndex {
             compareArticle(start, address.article) <= 0 &&
             compareArticle(address.article, end) <= 0,
         )?.node;
-      if (!node) return [];
-      if (node.entry.deletion_label || address.paragraph === undefined) return [{ node, scope }];
-      const paragraph = directlyAddressable(node, 'Paragraph', address.paragraph)[0];
-      if (!paragraph) return [];
+      if (!node) continue;
+      const scopedAddress = scope.occurrence
+        ? { ...address, supplement: scope.occurrence }
+        : address;
+      if (
+        node.entry.deletion_label ||
+        (address.paragraph === undefined && address.item === undefined)
+      ) {
+        matches.push({ node, address: scopedAddress });
+        continue;
+      }
+      const paragraphs = directParagraphs(node);
+      if (address.paragraph === undefined && paragraphs.length > 1) {
+        needsParagraph = true;
+        continue;
+      }
+      const number = address.paragraph ?? 1;
+      const paragraph = numberedParagraphs(paragraphs).find(
+        (candidate) => candidate.number === number,
+      )?.node;
+      if (!paragraph) continue;
       const target =
         address.item === undefined
           ? paragraph
-          : directlyAddressable(paragraph, 'Item', address.item)[0];
-      return target ? [{ node: target, scope }] : [];
-    });
+          : numberedItems(paragraph).find((candidate) => candidate.number === address.item)?.node;
+      if (target) matches.push({ node: target, address: { ...scopedAddress, paragraph: number } });
+    }
+    return { matches, needsParagraph };
   }
 
   /** Render one result and identify smaller complete addresses for a long provision. */
   renderProvision(node: IndexedNode, address: ProvisionAddress) {
     const rendered = renderXml(node.element, this.revision, this.attachments);
-    const children =
-      codePointCount(rendered.markdown) <= characterBudget || address.item !== undefined
-        ? []
-        : directlyAddressable(node, address.paragraph === undefined ? 'Paragraph' : 'Item').map(
-            (child) => {
-              const number = Number(child.element.getAttribute('Num'));
-              return {
-                selector: child.entry.selector,
-                label: child.entry.label,
-                address: {
-                  article: address.article,
-                  ...(address.supplement === undefined ? {} : { supplement: address.supplement }),
-                  ...(address.paragraph === undefined
-                    ? { paragraph: number }
-                    : { paragraph: address.paragraph, item: number }),
-                },
-                character_count: codePointCount(
-                  renderXml(child.element, this.revision, this.attachments).markdown,
-                ),
-              };
-            },
-          );
+    if (codePointCount(rendered.markdown) <= characterBudget || address.item !== undefined)
+      return { ...rendered, children: [] };
+    const { article, paragraph, supplement } = address;
+    const numbered =
+      paragraph === undefined ? numberedParagraphs(directParagraphs(node)) : numberedItems(node);
+    // A repeated XML number cannot reopen both children. Preserve the complete parent text instead.
+    if (new Set(numbered.map(({ number }) => number)).size !== numbered.length)
+      return { ...rendered, children: [] };
+    const children = numbered.map(({ node: child, number }) => ({
+      selector: child.entry.selector,
+      label: child.entry.label,
+      address: {
+        article,
+        ...(supplement && { supplement }),
+        ...(paragraph === undefined ? { paragraph: Number(number) } : { paragraph, item: number }),
+      },
+      character_count: codePointCount(
+        renderXml(child.element, this.revision, this.attachments).markdown,
+      ),
+    }));
     return { ...rendered, children };
   }
 

@@ -1,4 +1,7 @@
-/** e-Gov query vocabulary shared by the catalog and offline reference. */
+/**
+ * @fileoverview e-Gov query vocabulary shared by the catalog and offline reference.
+ * @module services/egov/reference
+ */
 
 import { z } from '@cyanheads/mcp-ts-core';
 

@@ -1,4 +1,7 @@
-/** Offline reference for Japanese legislation and e-Gov Law API vocabulary. */
+/**
+ * @fileoverview Offline reference for Japanese legislation and e-Gov Law API vocabulary.
+ * @module mcp-server/tools/definitions/list-reference.tool
+ */
 
 import { tool, z } from '@cyanheads/mcp-ts-core';
 import {
@@ -10,7 +13,7 @@ import {
   repealStatusLabels,
   revisionStatusLabels,
   specificationUrl,
-} from '../../../services/egov/reference.js';
+} from '@/services/egov/reference.js';
 
 const topics = {
   law_types: 'Law types and enforcement or repeal statuses.',
@@ -79,7 +82,7 @@ const reference: Record<z.infer<typeof topicSchema>, Entry[]> = {
       code: '415AC0000000057_20261102_508AC0000000062',
       label: 'Law revision ID (法令履歴ID)',
       detail:
-        'Three underscore-delimited components are the law ID, an eight-digit version date component, and the amending law ID. 000000000000000 marks no amending law. Use the separately reported enforcement date for legal timing.',
+        'Three underscore-delimited components are the law ID, an eight-digit version date component, and the amending law ID. 000000000000000 marks no amending law. The date component is not a confirmed enforcement date. For timing, read the revision’s amendment_enforcement_date and comment; when enforcement_date_placeholder is true, that date is e-Gov’s placeholder and the actual date is not yet fixed.',
     },
   ],
   provision_addresses: [
@@ -91,7 +94,13 @@ const reference: Record<z.infer<typeof topicSchema>, Entry[]> = {
     {
       code: '第十三条第一項第一号',
       label: 'Article 13, paragraph 1, item 1',
-      detail: 'An item (号) needs a paragraph (項) in a structured address.',
+      detail: 'Give the paragraph (項) for articles with multiple paragraphs.',
+    },
+    {
+      code: '第二条第三号の二',
+      label: 'Article 2, item 3-2 of its sole first paragraph',
+      detail:
+        'Use {"article": 2, "item": "3_2"} when the selected revision has only paragraph 1. For an ordinary item, use a number such as 3.',
     },
     {
       code: '附則第二条',
@@ -107,7 +116,12 @@ const reference: Record<z.infer<typeof topicSchema>, Entry[]> = {
     },
   ],
   keyword_syntax: [
-    { code: '保険 給付', label: 'AND', detail: 'Separate Japanese terms with a space.' },
+    {
+      code: '保険 給付',
+      label: 'AND',
+      detail:
+        'Separate Japanese terms with a space. When law or law_revision_id selects a revision, all terms must occur in one provision. The operators below apply to cross-law search.',
+    },
     { code: '保険|共済', label: 'OR', detail: 'Separate alternatives with |.' },
     { code: '保険 !給付', label: 'NOT', detail: 'Prefix the excluded term with !.' },
     {
@@ -133,7 +147,7 @@ const reference: Record<z.infer<typeof topicSchema>, Entry[]> = {
       code: coverageFloor,
       label: 'Earliest supported historical date',
       detail:
-        'Coverage starts with the revision in force on this date, which can carry an earlier date. Coverage of later laws begins with their first available revision. Future revisions may be available and are marked UnEnforced.',
+        'Coverage starts with the revision in force on this date, which can carry an earlier date. Coverage of later laws begins with their first available revision. Future revisions may be available and are marked UnEnforced. A future asof places a revision whose enforcement date is not yet fixed at e-Gov’s placeholder date, marked enforcement_date_placeholder.',
     },
     {
       code: '一部改正法',
@@ -176,8 +190,9 @@ const reference: Record<z.infer<typeof topicSchema>, Entry[]> = {
     },
     {
       code: '404001',
-      label: 'No keyword hits at this offset',
-      detail: 'Restart at offset 0 or adjust Japanese keywords and filters.',
+      label: 'No keyword hits at this offset, or no revision history for this law ID',
+      detail:
+        'Keyword search: Restart at offset 0 or adjust Japanese keywords and filters. For a revision lookup, use jplaw_search_laws to find the law ID.',
     },
     {
       code: '404003',

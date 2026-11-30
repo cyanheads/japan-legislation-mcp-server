@@ -4,10 +4,10 @@
  */
 import { z } from '@cyanheads/mcp-ts-core';
 import { serializationError, validationError } from '@cyanheads/mcp-ts-core/errors';
-import { optionalDate } from '../catalog/catalog-filters.js';
-import { resolve, revisions } from '../catalog/catalog-service.js';
-import { EgovError, get } from '../egov/egov-client.js';
-import { coverageFloor } from '../egov/reference.js';
+import { optionalDate } from '@/services/catalog/catalog-filters.js';
+import { resolve, revisions } from '@/services/catalog/catalog-service.js';
+import { EgovError, get } from '@/services/egov/egov-client.js';
+import { coverageFloor } from '@/services/egov/reference.js';
 import {
   attribution,
   normalizeLaw,
@@ -15,7 +15,7 @@ import {
   rawLawInfoSchema,
   rawRevisionSchema,
   revisionIdSchema,
-} from '../egov/types.js';
+} from '@/services/egov/types.js';
 import { LawIndex } from './law-index.js';
 import { downloadFormats, downloadUrl, type Figure, figureUrl, parseLawXml } from './law-xml.js';
 
@@ -86,7 +86,9 @@ export async function document(input: VersionInput, callerSignal: AbortSignal) {
       reason: 'asof_before_coverage',
     });
   }
-  if (!law && !law_revision_id) throw validationError('Provide law or law_revision_id.');
+  if (!law && !law_revision_id) {
+    throw validationError('Provide law or law_revision_id.', { reason: 'missing_law' });
+  }
   const signal = AbortSignal.any([callerSignal, AbortSignal.timeout(47_000)]);
   const resolved = law ? await resolve(law, signal) : undefined;
   if (resolved?.found === false) return { ...resolved, attribution };
@@ -137,21 +139,28 @@ export async function document(input: VersionInput, callerSignal: AbortSignal) {
   ) {
     throw serializationError('e-Gov returned law text for an unexpected law or revision.');
   }
-  const revision = normalizeRevision(revision_info);
   if (
-    revision.current_revision_status === 'UnEnforced' &&
-    (!revision.amendment_enforcement_date || !revision.amendment_enforcement_comment)
+    revision_info.current_revision_status === 'UnEnforced' &&
+    (!revision_info.amendment_enforcement_date || !revision_info.amendment_enforcement_comment)
   ) {
     const history = await revisions(law_info.law_id, signal);
     const match = history.found
       ? history.revisions.find((row) => row.law_revision_id === revisionId)
       : undefined;
-    if (match) {
-      revision.amendment_enforcement_date ??= match.amendment_enforcement_date;
-      revision.amendment_scheduled_enforcement_date ??= match.amendment_scheduled_enforcement_date;
-      revision.amendment_enforcement_comment ??= match.amendment_enforcement_comment;
+    const textDate =
+      revision_info.amendment_enforcement_date ||
+      revision_info.amendment_scheduled_enforcement_date;
+    const historyDate =
+      match?.amendment_enforcement_date ?? match?.amendment_scheduled_enforcement_date;
+    // History can lag a corrected text revision. Its timing fields describe the date in its own row.
+    if (match && (!textDate || !historyDate || textDate === historyDate)) {
+      revision_info.amendment_enforcement_date ||= match.amendment_enforcement_date;
+      revision_info.amendment_scheduled_enforcement_date ||=
+        match.amendment_scheduled_enforcement_date;
+      revision_info.amendment_enforcement_comment ||= match.amendment_enforcement_comment;
     }
   }
+  const revision = normalizeRevision(revision_info);
   const attached = new Map<string, Figure>();
   for (const file of attached_files_info?.attached_files ?? []) {
     if (file.law_revision_id && file.law_revision_id !== revisionId) {

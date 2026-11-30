@@ -21,6 +21,29 @@ afterEach(() => {
   vi.restoreAllMocks();
 });
 
+it('keeps the cross-law result shape when a date is supplied without a law selector', async () => {
+  const fetchMock = stubFetch((url) => {
+    expect(url.pathname).toBe('/api/2/keyword');
+    expect(url.searchParams.get('asof')).toBe('2020-04-01');
+    return Response.json({ items: [], next_offset: null });
+  });
+  const result = await runToolContract(searchText, { keyword: '保険', asof: '2020-04-01' });
+  expect(result.structuredContent).toEqual({
+    groups: [],
+    query: { keyword: '保険', asof: '2020-04-01' },
+    offset: 0,
+    limit: 25,
+    count: 0,
+    truncated: false,
+    next_offset: null,
+    incomplete: false,
+    notices: expect.any(Array),
+    attribution: expect.any(String),
+  });
+  expectJsonResult(result, { query: { keyword: '保険', asof: '2020-04-01' } });
+  expect(fetchMock).toHaveBeenCalledTimes(1);
+});
+
 it('treats e-Gov 404001 as an empty page and only infers total zero at offset zero', async () => {
   const fetchMock = stubFetch(() =>
     Response.json({ code: '404001', message: '検索結果なし' }, { status: 404 }),
@@ -40,7 +63,7 @@ it('accepts a keyword page without a reported upstream total', async () => {
   expect(result.structuredContent).not.toHaveProperty('upstream_total_count');
 });
 
-it('refills filtered short pages using the exact upstream cursor and remaining limit', async () => {
+it('refills filtered short pages using the exact upstream cursor and full pages', async () => {
   const requests: [string | null, string | null][] = [];
   const compound = wireLaw(actId, 'Act,CabinetOrder', '対象法');
   const plain = wireLaw('415CO0000000058', 'CabinetOrder', '対象令');
@@ -99,10 +122,70 @@ it('refills filtered short pages using the exact upstream cursor and remaining l
     ],
   });
   expect(requests).toEqual([
-    ['0', '2'],
-    ['7', '2'],
-    ['11', '1'],
+    ['0', '1000'],
+    ['7', '1000'],
+    ['11', '1000'],
   ]);
+});
+
+/** One upstream corpus of `size` sentences, 50 per law, where every 100th sentence is in the main provision. */
+function sparseCorpus(size: number) {
+  const offsets: number[] = [];
+  const fetchMock = stubFetch((url) => {
+    const offset = Number(url.searchParams.get('offset'));
+    const limit = Number(url.searchParams.get('limit'));
+    offsets.push(offset);
+    const end = Math.min(size, offset + limit);
+    const groups: { law: number; sentences: { position: string; text: string }[] }[] = [];
+    for (let index = offset; index < end; index++) {
+      const law = Math.floor(index / 50);
+      const sentence = {
+        position: index % 100 === 0 ? 'mainprovision' : 'caption',
+        text: `<mark>保険</mark>${index}`,
+      };
+      const previous = groups.at(-1);
+      if (previous?.law === law) previous.sentences.push(sentence);
+      else groups.push({ law, sentences: [sentence] });
+    }
+    return Response.json({
+      total_count: size,
+      next_offset: end < size ? end : null,
+      items: groups.map(({ law, sentences }) => ({
+        ...wireLaw(`415AC${String(law).padStart(10, '0')}`, 'Act', '対象法'),
+        sentences,
+      })),
+    });
+  });
+  return { fetchMock, offsets };
+}
+
+function excerpts(result: Awaited<ReturnType<typeof runToolContract>>) {
+  return searchText.output
+    .parse(result.structuredContent)
+    .groups.flatMap(({ snippets }) => snippets.map(({ excerpt }) => excerpt));
+}
+
+it('fills a sparse section-filtered page from full upstream pages and resumes at the first unread sentence', async () => {
+  const { fetchMock, offsets } = sparseCorpus(3000);
+  const first = await runToolContract(searchText, {
+    keyword: '保険',
+    sections: ['mainprovision'],
+    limit: 25,
+  });
+  expectJsonResult(first, { count: 25, next_offset: 2401, incomplete: false });
+  expect(excerpts(first)).toEqual(Array.from({ length: 25 }, (_, n) => `保険${n * 100}`));
+  expect(offsets).toEqual([0, 1000, 2000]);
+  expect(fetchMock).toHaveBeenCalledTimes(3);
+
+  const resumed = await runToolContract(searchText, {
+    keyword: '保険',
+    sections: ['mainprovision'],
+    offset: 2401,
+    limit: 2,
+  });
+  expectJsonResult(resumed, { count: 2, next_offset: 2601 });
+  expect(excerpts(resumed)).toEqual(['保険2500', '保険2600']);
+  expect(fetchMock).toHaveBeenCalledTimes(4);
 });
 
 it('clips previews and highlights by Unicode code point, preserving unknown positions', async () => {

@@ -20,10 +20,10 @@ const submitted = z
   ])
   .describe('Japanese 条/項/号 address or provision coordinates.');
 const outcomeFields = {
-  submitted,
-  canonical_address: provisionAddressSchema.describe(
-    'Parsed coordinates; supplementary occurrences are pinned where resolved.',
-  ),
+  submitted: submitted.meta({ id: 'SubmittedProvision' }),
+  canonical_address: provisionAddressSchema
+    .describe('Parsed coordinates; supplementary occurrences are pinned where resolved.')
+    .meta({ id: 'CanonicalAddress' }),
 };
 const outcomeSchema = z
   .discriminatedUnion('status', [
@@ -90,22 +90,20 @@ const outcomeSchema = z
 
 const missingGuidance =
   'Call jplaw_get_law with this law_revision_id for the outline, or jplaw_list_revisions for other versions.';
+const batchSize = 10;
 
 /** Read up to ten provisions without fetching the entire law into the client. */
 export const getProvision = tool('jplaw_get_provision', {
   title: 'Read Japanese Law Provisions',
   description:
-    'Read up to ten 条, 項, or 号 in Japanese from one e-Gov law revision. Use jplaw_get_law for a revision outline, supplementary occurrences, tables, or text pages.',
+    'Read Japanese 条, 項, or 号 from one e-Gov law revision. Process the first 10 addresses and return the rest for continuation. Use jplaw_get_law for a revision outline, supplementary occurrences, tables, or text pages.',
   annotations: { readOnlyHint: true, idempotentHint: true, openWorldHint: true },
   input: z.object({
     ...versionFields,
     provisions: z
       .array(submitted)
       .min(1)
-      .max(10)
-      .describe(
-        'Provision addresses in caller order. Example: 第十三条第一項第一号 or 附則第二条.',
-      ),
+      .describe('Provision addresses in caller order, for example 第二条第三号の二 or 附則第二条.'),
   }),
   output: z.object({
     found: z.boolean().describe('Whether the law revision was resolved.'),
@@ -115,7 +113,11 @@ export const getProvision = tool('jplaw_get_provision', {
     provisions: z
       .array(outcomeSchema)
       .optional()
-      .describe('One result for each submitted address, in caller order.'),
+      .describe('One result for each processed address, in caller order.'),
+    deferred: z
+      .array(outcomeFields.submitted)
+      .optional()
+      .describe('Unprocessed addresses in caller order.'),
     candidates: z
       .array(lawIdentitySchema.describe('One equally exact law match.'))
       .optional()
@@ -123,12 +125,23 @@ export const getProvision = tool('jplaw_get_provision', {
     guidance: z.string().optional().describe('How to recover from a law or revision lookup miss.'),
     attribution: z.string().describe('Source attribution and transformation notice.'),
   }),
+  enrichment: {
+    notice: z.string().optional().describe('How to continue a batch with deferred addresses.'),
+  },
   errors: [
     {
       reason: 'invalid_provision_address',
       code: JsonRpcErrorCode.ValidationError,
       when: 'A submitted address cannot be parsed as a provision.',
       recovery: 'Call jplaw_list_reference with topic provision_addresses for valid address forms.',
+    },
+    {
+      reason: 'missing_law',
+      code: JsonRpcErrorCode.ValidationError,
+      thrownBy: 'service',
+      when: 'Neither law nor law_revision_id was supplied.',
+      recovery:
+        'Call jplaw_get_provision again with law (a law ID, number, title, or abbreviation) or a law_revision_id.',
     },
     {
       reason: 'conflicting_revision',
@@ -154,7 +167,7 @@ export const getProvision = tool('jplaw_get_provision', {
     },
   ],
   async handler(input, ctx) {
-    const addresses = input.provisions.map((submitted, position) => {
+    const addresses = input.provisions.slice(0, batchSize).map((submitted, position) => {
       const parsed = parseAddress(submitted);
       if (!parsed)
         throw ctx.fail(
@@ -168,7 +181,7 @@ export const getProvision = tool('jplaw_get_provision', {
     const { law, revision, asof, index, attribution } = result;
     const provisions = addresses.map(({ submitted, parsed }): z.output<typeof outcomeSchema> => {
       ctx.signal.throwIfAborted();
-      const matches = index.locate(parsed);
+      const { matches, needsParagraph } = index.locate(parsed);
       const match = matches[0];
       if (!match || matches.length > 1) {
         return {
@@ -178,17 +191,16 @@ export const getProvision = tool('jplaw_get_provision', {
           guidance:
             matches.length > 1
               ? 'Choose a supplementary occurrence from the candidate selectors in the law outline.'
-              : missingGuidance,
+              : needsParagraph
+                ? 'Specify the paragraph (項) before the item (号) when the article has multiple paragraphs.'
+                : missingGuidance,
           ...(matches.length > 1
             ? { candidate_selectors: matches.map(({ node }) => node.entry.selector) }
             : {}),
         };
       }
-      const { node, scope } = match;
+      const { node, address: canonical_address } = match;
       const { selector, label, caption, deletion_label } = node.entry;
-      const canonical_address = scope.occurrence
-        ? { ...parsed, supplement: scope.occurrence }
-        : parsed;
       if (deletion_label)
         return { status: 'deleted', submitted, canonical_address, selector, deletion_label };
       const { children, markdown, figures } = index.renderProvision(node, canonical_address);
@@ -213,6 +225,21 @@ export const getProvision = tool('jplaw_get_provision', {
         figures,
       };
     });
-    return { found: true, law, revision, asof, provisions, attribution };
+    const deferred = input.provisions.slice(batchSize);
+    if (deferred.length) {
+      ctx.enrich.notice(
+        `Processed ${provisions.length} of ${input.provisions.length} provisions. Call again with deferred and the returned law_revision_id.`,
+      );
+    }
+    return {
+      found: true,
+      law,
+      revision,
+      asof,
+      provisions,
+      ...(deferred.length && { deferred }),
+      attribution,
+    };
   },
+  format: (result) => [{ type: 'text', text: JSON.stringify(result) }],
 });

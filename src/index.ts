@@ -17,8 +17,9 @@ await createApp({
   name: 'japan-legislation-mcp-server',
   title: 'japan-legislation-mcp-server',
   sessionMode: 'stateless',
+  skills: 'skills',
   instructions:
-    'Search titles and abbreviations with jplaw_search_laws, or statutory text with jplaw_search_text, using Japanese terms. Resolve citations with jplaw_lookup_citation, then pass the law ID to jplaw_get_law for an outline or jplaw_get_provision for 条, 項 or 号. Pin the returned revision ID when paging or select a date from 2017-04-01 onward. UnEnforced revisions are scheduled. jplaw_list_revisions gives amendment history and jplaw_find_subordinate_laws reports evidence for possible implementing instruments. jplaw_list_reference explains query syntax and identifiers. 出典：e-Gov法令検索 (https://laws.e-gov.go.jp/). This server reformats the Japanese source text.',
+    'Search titles and abbreviations with jplaw_search_laws, or statutory text with jplaw_search_text, using Japanese terms. Supply a law or revision ID to jplaw_search_text for paragraph addresses, or use a headings outline in jplaw_get_law to find a chapter. Resolve citations with jplaw_lookup_citation, then pass the law ID to jplaw_get_law for an outline or jplaw_get_provision for 条, 項 or 号. Pin the returned revision ID when paging or select a date from 2017-04-01 onward. UnEnforced revisions are not yet in force. When a revision carries enforcement_date_placeholder, its enforcement date is not yet fixed (for example 政令で定める日) and both reported dates are e-Gov’s placeholder, so a future asof can place that text on a date it may not take effect. jplaw_list_revisions gives amendment history and jplaw_find_subordinate_laws reports evidence for possible implementing instruments. jplaw_list_reference explains query syntax and identifiers. 出典：e-Gov法令検索 (https://laws.e-gov.go.jp/). This server reformats the Japanese source text.',
   tools: [
     searchLaws,
     searchText,

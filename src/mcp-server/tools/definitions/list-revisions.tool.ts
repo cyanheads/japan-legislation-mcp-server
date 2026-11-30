@@ -1,5 +1,5 @@
 /**
- * @fileoverview List a Japanese national law's published and scheduled revisions.
+ * @fileoverview List a Japanese national law's enforced and not-yet-enforced revisions.
  * @module mcp-server/tools/definitions/list-revisions.tool
  */
 
@@ -8,9 +8,11 @@ import { JsonRpcErrorCode } from '@cyanheads/mcp-ts-core/errors';
 
 import {
   dateInRange,
+  echoedDate,
   optionalDate,
   pageSchema,
   paginate,
+  renderAppliedFilters,
 } from '@/services/catalog/catalog-filters.js';
 import { resolve, revisions } from '@/services/catalog/catalog-service.js';
 import { coverageFloor, revisionStatuses } from '@/services/egov/reference.js';
@@ -18,10 +20,10 @@ import { attribution, lawIdentitySchema, revisionRefSchema } from '@/services/eg
 
 const filters = z.object({
   enforcement_from: optionalDate.describe(
-    'Earliest actual or explicitly scheduled amendment enforcement date, inclusive.',
+    'Earliest reported amendment enforcement date, inclusive. A date not yet fixed matches at e-Gov’s placeholder and is marked enforcement_date_placeholder.',
   ),
   enforcement_to: optionalDate.describe(
-    'Latest actual or explicitly scheduled amendment enforcement date, inclusive.',
+    'Latest reported amendment enforcement date, inclusive. A date not yet fixed matches at e-Gov’s placeholder and is marked enforcement_date_placeholder.',
   ),
   promulgation_from: optionalDate.describe('Earliest amendment promulgation date, inclusive.'),
   promulgation_to: optionalDate.describe('Latest amendment promulgation date, inclusive.'),
@@ -35,7 +37,7 @@ const filters = z.object({
 export const listRevisions = tool('jplaw_list_revisions', {
   title: 'List Japanese Law Revisions',
   description:
-    'Trace published and scheduled versions of one national law, in e-Gov’s newest-first order. Use a returned law_revision_id with jplaw_get_law or jplaw_get_provision to read that exact version.',
+    'Trace past, current, and not-yet-enforced versions of one national law, in e-Gov’s newest-first order. Use a returned law_revision_id with jplaw_get_law or jplaw_get_provision to read that exact version.',
   annotations: { readOnlyHint: true, idempotentHint: true, openWorldHint: true },
   input: filters.extend({
     law: z
@@ -59,7 +61,7 @@ export const listRevisions = tool('jplaw_list_revisions', {
       .describe('Law identities that matched an ambiguous selector.'),
     guidance: z.string().optional().describe('How to recover from an absent or ambiguous law.'),
     revisions: z
-      .array(revisionRefSchema.describe('One published or scheduled revision.'))
+      .array(revisionRefSchema.describe('One enforced or not-yet-enforced revision.'))
       .optional()
       .describe('Page of revisions, provided on a successful law lookup.'),
     page: pageSchema.optional().describe('Paging information for the filtered history.'),
@@ -71,14 +73,21 @@ export const listRevisions = tool('jplaw_list_revisions', {
     attribution: z.string().describe('Source and reformatting credit.'),
   }),
   enrichment: {
-    applied_filters: filters.describe('Effective date and status filters.'),
+    applied_filters: filters
+      .extend({
+        enforcement_from: echoedDate,
+        enforcement_to: echoedDate,
+        promulgation_from: echoedDate,
+        promulgation_to: echoedDate,
+      })
+      .describe('Effective date and status filters.'),
     notice: z.string().optional().describe('How to recover from an empty or overshot page.'),
     truncated: z
       .boolean()
       .optional()
       .describe('Whether more matching revisions can be read using page.next_offset.'),
   },
-  enrichmentTrailer: { applied_filters: { render: (value) => JSON.stringify(value) } },
+  enrichmentTrailer: { applied_filters: { render: renderAppliedFilters } },
   errors: [
     {
       reason: 'invalid_date_range',
