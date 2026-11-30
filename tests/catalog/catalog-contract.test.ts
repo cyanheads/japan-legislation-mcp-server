@@ -2,6 +2,8 @@
  * @fileoverview Citation, catalog, and revision contracts at the e-Gov HTTP boundary.
  * @module tests/catalog/catalog-contract.test
  */
+
+import { setImmediate } from 'node:timers/promises';
 import { JsonRpcErrorCode } from '@cyanheads/mcp-ts-core/errors';
 import { runToolContract } from '@cyanheads/mcp-ts-core/testing';
 import { afterEach, beforeEach, expect, it, vi } from 'vitest';
@@ -236,6 +238,27 @@ it('accepts 25 exact or empty citations, confirms normalized IDs and shares one 
     ),
   });
   expect(fetchMock).toHaveBeenCalledTimes(2);
+});
+
+it('preserves an ordinal title and the original typography of a trailing supplement', async () => {
+  stubFetch(() => catalog([sparse]));
+  const address = '附　則 第４条の三の２ 第１項';
+  const law = { law_id: sparseId };
+  expectSuccess(
+    await runToolContract(lookup, { citations: ['別表第一条', `別表第一条 ${address}`] }),
+    {
+      results: [
+        { found: true, law, matched_form: 'law_title' },
+        {
+          found: true,
+          law,
+          matched_form: 'law_title',
+          address: { scope: 'supplement', article: '4_3_2', paragraph: 1 },
+          provision: address,
+        },
+      ],
+    },
+  );
 });
 
 it.each([0, 26])('rejects a citation batch of %i outside the schema bounds', async (size) => {
@@ -570,6 +593,37 @@ it('pages exact-ID revision history and filters scheduled, actual and unknown da
     notice: expect.stringContaining('offset 0'),
   });
   expect(fetchMock).toHaveBeenCalledTimes(1);
+});
+
+it('admits only four distinct active history refreshes and shares existing work', async () => {
+  const laws = [first, second, order, sparse];
+  const entered = Promise.withResolvers<void>();
+  const held = Promise.withResolvers<void>();
+  const mock = stubFetch(async (url) => {
+    const selected = laws.find(({ law_info }) => url.pathname.endsWith(`/${law_info.law_id}`));
+    if (!selected) return Response.json({ code: '404004', message: 'Not found' }, { status: 404 });
+    if (selected === second) entered.resolve();
+    await held.promise;
+    return Response.json({ law_info: selected.law_info, revisions: [selected.revision_info] });
+  });
+  const lawIds = laws.map(({ law_info }) => law_info.law_id);
+  const active = lawIds.map((law) => runToolContract(history, { law }));
+  await entered.promise;
+  const joined = runToolContract(history, { law: firstId });
+  const excess = runToolContract(history, { law: missingId });
+  // Let caller handlers enter admission before any upstream response completes.
+  await setImmediate();
+  held.resolve();
+  await Promise.all(
+    active.map(async (result, index) => {
+      expectSuccess(await result, { found: true, law: { law_id: lawIds[index] } });
+    }),
+  );
+  expectSuccess(await joined, { found: true, law: { law_id: firstId } });
+  expectError(await excess, JsonRpcErrorCode.ServiceUnavailable, 'Retry shortly');
+  expect(mock).toHaveBeenCalledTimes(4);
+  expectSuccess(await runToolContract(history, { law: missingId }), { found: false });
+  expect(mock).toHaveBeenCalledTimes(5);
 });
 
 it('retains ambiguity in revision lookup and recovers from an absent exact ID', async () => {

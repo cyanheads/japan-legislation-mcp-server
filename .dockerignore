@@ -165,8 +165,7 @@ coverage/
 # ENVIRONMENT & CONFIGURATION
 # =============================================================================
 .env*
-.mcpregistry_github_token
-.mcpregistry_registry_token
+.mcpregistry_*
 .sample-env
 sample.*
 !sample.template.*

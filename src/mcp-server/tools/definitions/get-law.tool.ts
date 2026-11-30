@@ -11,7 +11,7 @@ import { downloadFormats, figureSchema } from '@/services/law/law-xml.js';
 
 /** Browse the available parts of one revision and read text in document order. */
 export const getLaw = tool('jplaw_get_law', {
-  title: 'Browse Japanese law text',
+  title: 'Browse Japanese Law Text',
   description:
     'Get a Japanese law outline or page through a selected part as complete text units. Pin law_revision_id and check updated when following next_offset.',
   annotations: { readOnlyHint: true, idempotentHint: true, openWorldHint: true },
@@ -126,7 +126,8 @@ export const getLaw = tool('jplaw_get_law', {
       code: JsonRpcErrorCode.ValidationError,
       thrownBy: 'service',
       when: 'Both version selectors are present or the law and revision refer to different laws.',
-      recovery: 'Call jplaw_list_revisions for the law and use one returned revision ID.',
+      recovery:
+        'Supply one version selector. For law_revision_id, call jplaw_list_revisions for the law and use one returned revision ID.',
     },
     {
       reason: 'asof_before_coverage',

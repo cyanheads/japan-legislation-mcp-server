@@ -82,6 +82,7 @@ const catalogRefreshTimeoutMs = 2 * 60 * 1000;
 const historyRefreshTimeoutMs = 30 * 1000;
 const maxHistoricalSnapshots = 2;
 const maxHistoryEntries = 64;
+const maxHistoryRefreshes = 4;
 const largePageSize = 10_000;
 const snapshots = new Map<string, Cached<Snapshot>>();
 const catalogRefreshes = new Map<string, Promise<Snapshot>>();
@@ -290,6 +291,9 @@ export async function revisions(lawId: string, signal: AbortSignal): Promise<His
   histories.delete(lawId);
   const pending = historyRefreshes.get(lawId);
   if (pending) return awaitRefresh(pending, signal);
+  if (historyRefreshes.size >= maxHistoryRefreshes) {
+    throw serviceUnavailable('e-Gov law histories are loading. Retry shortly.');
+  }
   const refresh = loadHistory(lawId, AbortSignal.timeout(historyRefreshTimeoutMs))
     .then((value) => {
       const oldest = histories.keys().next().value;

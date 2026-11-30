@@ -7,13 +7,19 @@ import {
   McpError,
   serializationError,
   serviceUnavailable,
+  timeout,
 } from '@cyanheads/mcp-ts-core/errors';
-import { fetchWithTimeout, requestContextService, withRetry } from '@cyanheads/mcp-ts-core/utils';
+import {
+  httpErrorFromResponse,
+  requestContextService,
+  withRetry,
+} from '@cyanheads/mcp-ts-core/utils';
 
 const baseUrl = 'https://laws.e-gov.go.jp/api/2/';
 const maxConcurrency = 2;
 const attemptTimeoutMs = 27_000;
 const totalDeadlineMs = 47_000;
+const maxErrorEnvelopeBytes = 16_384;
 const retryableStatuses: ReadonlySet<number> = new Set([408, 429, 500, 502, 503, 504]);
 const errorEnvelope = z.object({ code: z.string().regex(/^\d{6}$/), message: z.string() });
 const endpointPattern =
@@ -74,12 +80,32 @@ function parseJson(text: string): unknown {
   }
 }
 
-function interpretHttpError(error: McpError, endpoint: string): never {
-  const status = error.data?.status;
-  const body = error.data?.body;
-  if (status !== 400 && status !== 404) throw error;
-  const parsed = typeof body === 'string' ? errorEnvelope.safeParse(parseJson(body)) : undefined;
-  if (!parsed?.success) throw serializationError('e-Gov returned a malformed error envelope.');
+/** Read the complete envelope within the byte budget. A prefix cannot identify a domain error. */
+async function readErrorEnvelope(response: Response): Promise<string> {
+  if (!response.body) return '';
+  const reader = response.body.getReader();
+  const decoder = new TextDecoder();
+  let sizeBytes = 0;
+  let text = '';
+  try {
+    while (true) {
+      const chunk = await reader.read();
+      if (chunk.done) return text + decoder.decode();
+      sizeBytes += chunk.value.byteLength;
+      if (sizeBytes > maxErrorEnvelopeBytes) {
+        await reader.cancel();
+        throw serializationError('e-Gov returned an oversized error envelope.');
+      }
+      text += decoder.decode(chunk.value, { stream: true });
+    }
+  } finally {
+    reader.releaseLock();
+  }
+}
+
+function interpretErrorEnvelope(body: string, status: number, endpoint: string): never {
+  const parsed = errorEnvelope.safeParse(parseJson(body));
+  if (!parsed.success) throw serializationError('e-Gov returned a malformed error envelope.');
 
   const { code } = parsed.data;
   if (
@@ -115,29 +141,37 @@ export async function get(
   return await withRetry(
     async ({ signal: attemptSignal, remainingMs }) => {
       await acquire(attemptSignal);
+      const fetchDeadline = AbortSignal.timeout(
+        Math.max(1, Math.floor(Math.min(attemptTimeoutMs, remainingMs))),
+      );
+      const fetchSignal = AbortSignal.any([attemptSignal, fetchDeadline]);
       try {
-        const response = await fetchWithTimeout(
-          url,
-          Math.min(attemptTimeoutMs, remainingMs),
-          context,
-          {
-            signal: attemptSignal,
-            redirect: 'error',
-            headers: { accept: 'application/json' },
-            expectedStatuses: [400, 404],
-          },
-        );
-        let body: string;
-        try {
-          body = await response.text();
-        } catch (error) {
-          attemptSignal.throwIfAborted();
-          if (error instanceof McpError) throw error;
-          if (!(error instanceof TypeError)) throw error;
-          throw serviceUnavailable('The e-Gov response body could not be read.', undefined, {
-            cause: error,
+        fetchSignal.throwIfAborted();
+        const response = await fetch(url, {
+          signal: fetchSignal,
+          redirect: 'error',
+          headers: { accept: 'application/json' },
+        });
+        fetchSignal.throwIfAborted();
+        if (response.status === 400 || response.status === 404) {
+          const body = await readErrorEnvelope(response);
+          fetchSignal.throwIfAborted();
+          interpretErrorEnvelope(body, response.status, endpoint);
+        }
+        if (!response.ok) {
+          await response.body?.cancel();
+          // HTTP reason phrases are upstream text too. Keep only the status and retry hint.
+          const statusResponse = new Response(null, {
+            status: response.status,
+            headers: response.headers,
+          });
+          throw await httpErrorFromResponse(statusResponse, {
+            captureBody: false,
+            service: operation,
           });
         }
+        const body = await response.text();
+        fetchSignal.throwIfAborted();
         if (
           response.headers.get('content-type')?.startsWith('text/html') ||
           /^(?:<!doctype\s+html\b|<html\b)/i.test(body.trimStart())
@@ -147,7 +181,9 @@ export async function get(
         return parseJson(body);
       } catch (error) {
         attemptSignal.throwIfAborted();
-        if (error instanceof McpError) interpretHttpError(error, endpoint);
+        if (fetchDeadline.aborted) throw timeout(`${operation} timed out.`);
+        if (error instanceof TypeError)
+          throw serviceUnavailable(`${operation} could not be reached or read.`);
         throw error;
       } finally {
         release();

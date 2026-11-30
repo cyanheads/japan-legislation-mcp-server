@@ -93,7 +93,7 @@ const missingGuidance =
 
 /** Read up to ten provisions without fetching the entire law into the client. */
 export const getProvision = tool('jplaw_get_provision', {
-  title: 'Read Japanese law provisions',
+  title: 'Read Japanese Law Provisions',
   description:
     'Read up to ten 条, 項, or 号 in Japanese from one e-Gov law revision. Use jplaw_get_law for a revision outline, supplementary occurrences, tables, or text pages.',
   annotations: { readOnlyHint: true, idempotentHint: true, openWorldHint: true },
@@ -135,7 +135,8 @@ export const getProvision = tool('jplaw_get_provision', {
       code: JsonRpcErrorCode.ValidationError,
       thrownBy: 'service',
       when: 'Both version selectors are present or the law and revision refer to different laws.',
-      recovery: 'Call jplaw_list_revisions for the law and use one returned revision ID.',
+      recovery:
+        'Supply one version selector. For law_revision_id, call jplaw_list_revisions for the law and use one returned revision ID.',
     },
     {
       reason: 'asof_before_coverage',

@@ -53,6 +53,7 @@ const groupSchema = z
   .describe('One law revision with matching previews.');
 
 export const searchText = tool('jplaw_search_text', {
+  title: 'Search Japanese Law Text',
   description:
     'Search Japanese statute text and return highlighted previews grouped by law. Use sections to restrict matches and next_offset to continue. For exact article text, use jplaw_get_law or jplaw_get_provision.',
   annotations: { readOnlyHint: true, idempotentHint: true, openWorldHint: true },
@@ -68,7 +69,7 @@ export const searchText = tool('jplaw_search_text', {
       .positive()
       .default(25)
       .meta({ maximum: 1000 })
-      .describe('Number of matching snippets, up to 1000 per call.'),
+      .describe('Maximum matching snippets per page. Values above 1000 are served at 1000.'),
   }),
   output: z.object({
     groups: z
@@ -87,7 +88,11 @@ export const searchText = tool('jplaw_search_text', {
       .int()
       .optional()
       .describe('Total reported by e-Gov before section filtering.'),
-    incomplete: z.boolean().describe('A scan that reached the time limit may be continued.'),
+    incomplete: z
+      .boolean()
+      .describe(
+        'True if the scan reached its deadline. Continue with next_offset and the same filters.',
+      ),
     notices: z
       .array(z.string().describe('Interpretation or continuation note.'))
       .describe('Guidance on previews and filtering.'),
@@ -97,7 +102,7 @@ export const searchText = tool('jplaw_search_text', {
     {
       reason: 'invalid_keyword_syntax',
       code: JsonRpcErrorCode.ValidationError,
-      when: 'A wildcard is combined with a Boolean operator.',
+      when: 'A wildcard expression contains whitespace, parentheses, ! or |.',
       recovery:
         'Call jplaw_list_reference with topic keyword_syntax before retrying jplaw_search_text.',
     },

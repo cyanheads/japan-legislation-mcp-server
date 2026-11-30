@@ -8,7 +8,11 @@ import { JsonRpcErrorCode } from '@cyanheads/mcp-ts-core/errors';
 
 import { resolve, revisions } from '@/services/catalog/catalog-service.js';
 import { attribution, lawIdentitySchema } from '@/services/egov/types.js';
-import { parseAddress, provisionAddressSchema } from '@/services/law/provision-address.js';
+import {
+  citationAddresses,
+  type ProvisionAddress,
+  provisionAddressSchema,
+} from '@/services/law/provision-address.js';
 
 const resultSchema = z.object({
   citation: z.string().describe('Citation exactly as submitted.'),
@@ -39,21 +43,18 @@ async function lookup(
 ): Promise<z.infer<typeof resultSchema>> {
   const exact = citation.trim();
   let resolution = await resolve(exact, signal);
-  let address: ReturnType<typeof parseAddress>;
+  let address: ProvisionAddress | undefined;
   let provision: string | undefined;
 
   if (!resolution.found && !resolution.candidates) {
-    for (const match of exact.matchAll(/附則(?=\s*第)|第/gu)) {
+    for (const match of citationAddresses(exact)) {
       const selector = exact.slice(0, match.index).trim();
       if (!selector) continue;
-      const suffix = exact.slice(match.index);
-      const parsed = parseAddress(suffix);
-      if (!parsed) continue;
       const selected = await resolve(selector, signal);
       if (!selected.found && !selected.candidates) continue;
 
-      address = parsed;
-      provision = suffix;
+      address = match.address;
+      provision = exact.slice(match.index);
       resolution = selected;
       break;
     }
@@ -121,6 +122,7 @@ export const lookupCitation = tool('jplaw_lookup_citation', {
     {
       reason: 'upstream_rejected_query',
       code: JsonRpcErrorCode.InvalidParams,
+      thrownBy: 'service',
       when: 'e-Gov rejected a catalog or identifier query.',
       recovery: 'Call jplaw_list_reference with topic upstream_errors to check the reported code.',
     },

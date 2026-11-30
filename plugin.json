@@ -11,5 +11,19 @@
   "homepage": "https://github.com/cyanheads/japan-legislation-mcp-server#readme",
   "repository": "https://github.com/cyanheads/japan-legislation-mcp-server",
   "license": "Apache-2.0",
-  "keywords": ["mcp", "mcp-server", "model-context-protocol"]
+  "keywords": [
+    "mcp",
+    "mcp-server",
+    "model-context-protocol",
+    "ai-agents",
+    "ai-tools",
+    "typescript",
+    "cyanheads",
+    "japan",
+    "japanese-law",
+    "legislation",
+    "e-gov",
+    "statutes",
+    "legislative-amendments"
+  ]
 }

@@ -18,6 +18,13 @@
 /node_modules/.vitest-cache/
 /logs/
 /.cache/
+/.storage/
+/.mirror/
+/.parcel-cache/
+/data/
+/.mcp.json
+/.wrangler/
+/repomix-output*
 /.github/
 /.vscode/
 /.claude-plugin/

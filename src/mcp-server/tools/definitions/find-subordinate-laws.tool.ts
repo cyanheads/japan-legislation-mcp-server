@@ -4,6 +4,7 @@
  */
 import { tool, z } from '@cyanheads/mcp-ts-core';
 import { JsonRpcErrorCode, timeout } from '@cyanheads/mcp-ts-core/errors';
+import { paginate } from '@/services/catalog/catalog-filters.js';
 import { resolve, snapshot } from '@/services/catalog/catalog-service.js';
 import { attribution, lawIdentitySchema, revisionRefSchema } from '@/services/egov/types.js';
 import { previewSchema, scan } from '@/services/keyword/keyword-service.js';
@@ -45,11 +46,12 @@ const input = z.object({
     .int()
     .nonnegative()
     .default(0)
-    .describe('Zero-based offset in the deduplicated law list.'),
+    .describe('Zero-based offset in the deduplicated law list. Pass next_offset to continue.'),
   limit: z.int().positive().default(25).describe('Number of unique instruments to return.'),
 });
 
 export const findSubordinateLaws = tool('jplaw_find_subordinate_laws', {
+  title: 'Find Possible Implementing Instruments',
   description:
     'Find candidate cabinet orders, ministerial ordinances and rules implementing a Japanese Act. Results identify matching titles and enactment statements; e-Gov has no official parent link. For citations anywhere in a law, use jplaw_search_text.',
   annotations: { readOnlyHint: true, idempotentHint: true, openWorldHint: true },
@@ -82,7 +84,7 @@ export const findSubordinateLaws = tool('jplaw_find_subordinate_laws', {
       reason: 'upstream_rejected_query',
       thrownBy: 'service',
       code: JsonRpcErrorCode.InvalidParams,
-      when: 'e-Gov rejects a request for enactment-statement evidence.',
+      when: 'e-Gov rejects a catalog or enactment-statement query.',
       recovery: 'Call jplaw_list_reference with topic upstream_errors to check the reported code.',
     },
   ],
@@ -154,17 +156,16 @@ export const findSubordinateLaws = tool('jplaw_find_subordinate_laws', {
           matches.push({ law, revision, signals, matched_titles, statements: sources });
       }
       matches.sort((a, b) => a.law.law_id.localeCompare(b.law.law_id, 'en'));
-      const instruments = matches.slice(query.offset, query.offset + query.limit);
-      const end = query.offset + instruments.length;
+      const { items: instruments, page } = paginate(matches, query.offset, query.limit);
       return {
         ...base,
         found: true,
         parent,
         instruments,
-        count: instruments.length,
-        truncated: end < matches.length,
-        total_count: matches.length,
-        next_offset: end < matches.length ? end : null,
+        count: page.count,
+        truncated: page.next_offset !== null,
+        total_count: page.total_count,
+        next_offset: page.next_offset,
         ...(!matches.length
           ? {
               guidance:

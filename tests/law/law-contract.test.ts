@@ -96,6 +96,15 @@ function expectTextRequest(url: URL, identifier: string, date?: string) {
   });
 }
 
+it('renders fallback paragraph labels as text inside appendix tables', async () => {
+  const body =
+    '<LawTitle>新制度法</LawTitle><MainProvision/><AppdxTable Num="1"><AppdxTableTitle>別表第一</AppdxTableTitle><TableStruct><Table><TableRow><TableColumn><Paragraph Num="A&amp;B"><ParagraphNum/></Paragraph></TableColumn></TableRow></Table></TableStruct></AppdxTable>';
+  stubFetch(() => Response.json(wireText(body)));
+  expectJsonResult(await runToolContract(law, { law: lawId, part: '別表第一' }), {
+    units: [{ markdown: expect.stringContaining('<td>A&amp;B</td>') }],
+  });
+});
+
 let law: typeof getLaw;
 let provision: typeof getProvision;
 
@@ -676,16 +685,18 @@ it('includes stable error reasons and recovery hints on both surfaces', async ()
   expect(invalidAddress.structuredContent).toMatchObject({
     error: { data: { reason: 'invalid_provision_address', recovery: { hint: addressHint } } },
   });
+  const revisionHint =
+    'Supply one version selector. For law_revision_id, call jplaw_list_revisions for the law and use one returned revision ID.';
   const rules = [
     {
       input: { law_revision_id: revision, asof: '2025-01-01' },
       reason: 'conflicting_revision',
-      hint: 'Call jplaw_list_revisions for the law and use one returned revision ID.',
+      hint: revisionHint,
     },
     {
       input: { law: '501AC0000000012', law_revision_id: revision },
       reason: 'conflicting_revision',
-      hint: 'Call jplaw_list_revisions for the law and use one returned revision ID.',
+      hint: revisionHint,
     },
     {
       input: { law: lawId, asof: '2017-03-31' },

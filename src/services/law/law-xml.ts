@@ -119,9 +119,12 @@ export function renderXml(
   function render(node: Element, html = false, plain = false): string {
     const kind = node.tagName;
     if (omit?.(node) || kind === 'Rt') return '';
+    const tableTag = tableTags.get(kind);
+    const inHtml = !plain && (html || tableTag !== undefined);
+    const escapeText = plain ? (str: string) => str : inHtml ? escapeHtml : escapeMarkdown;
     if (kind === 'ParagraphNum' && node.textContent === '') {
       const parent = node.parentNode;
-      if (parent && isElement(parent)) return parent.getAttribute('Num') ?? '';
+      if (parent && isElement(parent)) return escapeText(parent.getAttribute('Num') ?? '');
     }
     if (kind === 'Fig') {
       const src = node.getAttribute('src');
@@ -137,9 +140,6 @@ export function renderXml(
           : `<img src="${url}" alt="${label}">`;
       return `${/\.pdf$/iu.test(src) ? '' : '!'}[${escapeMarkdown(src)}](<${figure.url}>)`;
     }
-    const tableTag = tableTags.get(kind);
-    const inHtml = !plain && (html || tableTag !== undefined);
-    const escapeText = plain ? (str: string) => str : inHtml ? escapeHtml : escapeMarkdown;
     const parts: { block: boolean; value: string }[] = [];
     const mixed =
       kind === 'Ruby' ||

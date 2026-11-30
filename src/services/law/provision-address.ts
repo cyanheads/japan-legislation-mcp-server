@@ -53,19 +53,41 @@ const largeUnits = new Map([
   ['兆', 1_000_000_000_000],
 ]);
 const component = `(?:の${numeral})*`;
-const address = new RegExp(
-  `^(附則)?第(${numeral})(${component})条(${component})(?:第(${numeral})項)?(?:第(${numeral})号)?$`,
-  'u',
-);
+const addressPattern = `(附則)?第(${numeral})(${component})条(${component})(?:第(${numeral})項)?(?:第(${numeral})号)?$`;
+const address = new RegExp(`^${addressPattern}`, 'u');
+const trailingAddress = new RegExp(addressPattern, 'u');
+
+/** Find valid trailing addresses in citation order, using original string offsets. */
+export function citationAddresses(
+  citation: string,
+): { index: number; address: ProvisionAddress }[] {
+  const match = trailingAddress.exec(citation.normalize('NFKC').replace(/\s/gu, ''));
+  if (!match) return [];
+  const parsed = parseAddressMatch(match);
+  if (!parsed) return [];
+
+  // Each paragraph and item owns one 第 after the article marker.
+  let index = citation.lastIndexOf('第');
+  if (parsed.item) index = citation.lastIndexOf('第', index - 1);
+  if (parsed.paragraph) index = citation.lastIndexOf('第', index - 1);
+  const main = { index, address: { ...parsed, scope: 'main' as const } };
+  if (parsed.scope === 'main') return [main];
+  const supplement = /附\s*則\s*$/u.exec(citation.slice(0, index));
+  return supplement ? [{ index: supplement.index, address: parsed }, main] : [main];
+}
 
 /** Convert decimal, written kanji, and digit-by-digit kanji numerals without lossy rounding. */
 export function parseJapaneseNumber(input: string): number | undefined {
   const text = input.normalize('NFKC').replace(/零/gu, '〇');
   if (!isNumeral.test(text)) return undefined;
-  if (/^\d+$/u.test(text)) return Number.isSafeInteger(Number(text)) ? Number(text) : undefined;
+  if (/^\d+$/u.test(text)) {
+    const value = Number(text);
+    return Number.isSafeInteger(value) ? value : undefined;
+  }
   if (/\d/u.test(text)) return undefined;
-  if (![...text].some((char) => units.has(char) || largeUnits.has(char))) {
-    const value = Number([...text].map((char) => digits.indexOf(char)).join(''));
+  const characters = [...text];
+  if (characters.every((char) => digits.includes(char))) {
+    const value = Number(characters.map((char) => digits.indexOf(char)).join(''));
     return Number.isSafeInteger(value) ? value : undefined;
   }
   let value = 0;
@@ -73,7 +95,7 @@ export function parseJapaneseNumber(input: string): number | undefined {
   let pending: number | undefined;
   let previousUnit = Infinity;
   let previousLargeUnit = Infinity;
-  for (const char of text) {
+  for (const char of characters) {
     const unit = units.get(char);
     const largeUnit = largeUnits.get(char);
     if (unit !== undefined) {
@@ -118,7 +140,10 @@ export function parseAddress(
     };
   }
   const match = address.exec(input.normalize('NFKC').replace(/\s/gu, ''));
-  if (!match) return undefined;
+  return match ? parseAddressMatch(match) : undefined;
+}
+
+function parseAddressMatch(match: RegExpExecArray): ProvisionAddress | undefined {
   const [, suppl, first, prefix, suffix, para, item] = match;
   if (!first || (prefix && suffix) || (item && !para)) return undefined;
   const numbers = [first, ...(prefix || suffix || '').split('の').slice(1)].map(

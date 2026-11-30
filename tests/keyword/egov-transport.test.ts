@@ -4,12 +4,17 @@
  */
 import { JsonRpcErrorCode } from '@cyanheads/mcp-ts-core/errors';
 import { runToolContract } from '@cyanheads/mcp-ts-core/testing';
+import { logger } from '@cyanheads/mcp-ts-core/utils';
 import { afterEach, expect, it, vi } from 'vitest';
 import { searchText } from '@/mcp-server/tools/definitions/search-text.tool.js';
 import { get } from '@/services/egov/egov-client.js';
 import { expectError, expectJsonResult, responseText, stubFetch } from './fixtures.js';
 
+const detailedExplanation =
+  '検索条件をご確認ください。キーワードは日本語で入力し、法令名や条文に含まれる用語を指定してください。複数の条件を指定している場合は、条件を一つずつ見直してください。検索結果が多い場合は、対象となる法令の種類を指定することで結果を絞り込めます。検索結果が少ない場合は、検索語を短くするか、関連する別の用語でお試しください。法令の改正に伴い、用語や条番号が変更されている場合があります。過去の時点の条文を確認するときは、その時点で施行されていた法令を参照してください。検索結果の次のページを表示する際は、直前に取得した結果に含まれる次のページの位置を指定してください。最後のページまで表示した場合は、最初のページに戻り、検索条件を変更してから再度検索してください。法令番号がお分かりの場合は、法令名の代わりに法令番号を指定できます。法令番号を指定する場合は、公布年と法令の種類をあわせてご確認ください。略称で検索結果が得られない場合は、法令の正式名称をご確認ください。検索画面で入力例を確認すると、使用できる条件や指定方法を参照できます。検索条件を変更した後は、ページの位置を最初に戻してから検索を開始してください。入力欄の前後に不要な空白がないことをご確認ください。検索結果の表示順は、選択した条件に応じて変わります。';
+
 afterEach(() => {
+  vi.restoreAllMocks();
   vi.unstubAllGlobals();
   vi.useRealTimers();
 });
@@ -33,11 +38,29 @@ it('retries a transient upstream status and an HTML outage response', async () =
 });
 
 it('surfaces upstream throttling when the requested retry window exceeds the budget', async () => {
+  const cancel = vi.fn();
+  const errorLog = vi.spyOn(logger, 'error');
+  const stream = new ReadableStream<Uint8Array>({
+    start(controller) {
+      controller.enqueue(new TextEncoder().encode('Upstream maintenance details'));
+    },
+    cancel,
+  });
   const fetchMock = stubFetch(
-    () => new Response('Busy', { status: 429, headers: { 'Retry-After': '30' } }),
+    () =>
+      new Response(stream, {
+        status: 429,
+        statusText: 'Upstream capacity details',
+        headers: { 'Retry-After': '30' },
+      }),
   );
   const result = await runToolContract(searchText, { keyword: '保険' });
   expectError(result, JsonRpcErrorCode.RateLimited, '429');
+  expect(JSON.stringify([result, errorLog.mock.calls])).not.toContain('Upstream capacity details');
+  expect(JSON.stringify([result, errorLog.mock.calls])).not.toContain(
+    'Upstream maintenance details',
+  );
+  expect(cancel).toHaveBeenCalledOnce();
   expect(fetchMock).toHaveBeenCalledTimes(1);
 });
 
@@ -55,8 +78,20 @@ it.each([
   },
 );
 
-it('classifies rejected e-Gov query parameters without exposing the upstream message', async () => {
-  const message = 'internal upstream diagnostic';
+it('classifies a verbose no-results envelope as an empty keyword page', async () => {
+  const debug = vi.spyOn(logger, 'debug');
+  const fetchMock = stubFetch(() =>
+    Response.json({ code: '404001', message: detailedExplanation }, { status: 404 }),
+  );
+  const result = await runToolContract(searchText, { keyword: '保険' });
+  expectJsonResult(result, { count: 0, upstream_total_count: 0, incomplete: false });
+  expect(JSON.stringify(debug.mock.calls)).not.toContain('検索条件をご確認ください。');
+  expect(fetchMock).toHaveBeenCalledTimes(1);
+});
+
+it('classifies verbose rejected e-Gov query parameters without exposing the upstream message', async () => {
+  const debug = vi.spyOn(logger, 'debug');
+  const message = detailedExplanation;
   const fetchMock = stubFetch(() => Response.json({ code: '400001', message }, { status: 400 }));
   const result = await runToolContract(searchText, { keyword: '保険' });
   const hint = 'Call jplaw_list_reference with topic upstream_errors to check the reported code.';
@@ -68,7 +103,28 @@ it('classifies rejected e-Gov query parameters without exposing the upstream mes
   });
   expect(responseText(result)).toContain('400001');
   expect(JSON.stringify(result)).not.toContain(message);
+  expect(JSON.stringify(debug.mock.calls)).not.toContain('検索条件をご確認ください。');
   expect(fetchMock).toHaveBeenCalledTimes(1);
+});
+
+it('cancels an oversized error envelope without treating it as an empty page', async () => {
+  const cancel = vi.fn();
+  const encoder = new TextEncoder();
+  const bytes = encoder.encode(
+    JSON.stringify({ code: '404001', message: detailedExplanation.repeat(12) }),
+  );
+  const stream = new ReadableStream<Uint8Array>({
+    start(controller) {
+      controller.enqueue(bytes.subarray(0, 16_384));
+      controller.enqueue(bytes.subarray(16_384));
+    },
+    cancel,
+  });
+  const fetchMock = stubFetch(() => new Response(stream, { status: 404 }));
+  const result = await runToolContract(searchText, { keyword: '保険' });
+  expectError(result, JsonRpcErrorCode.SerializationError, 'oversized error envelope');
+  expect(cancel).toHaveBeenCalledOnce();
+  expect(fetchMock).toHaveBeenCalledOnce();
 });
 
 it('gives caller cancellation priority over retries', async () => {

@@ -78,5 +78,4 @@ docs/devdocs.md
 .mcp.json
 .claude/
 .agents/
-.mcpregistry_github_token
-.mcpregistry_registry_token
+.mcpregistry_*
