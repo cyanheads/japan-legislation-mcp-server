@@ -7,6 +7,7 @@ import { z } from '@cyanheads/mcp-ts-core';
 const positiveInteger = z.number().int().positive();
 const branch = /^[1-9]\d*(?:_[1-9]\d*)*$/u;
 const itemBranch = /^[1-9]\d*(?:_[1-9]\d*)+$/u;
+const inputCoordinate = /^[1-9１-９][0-9０-９]*(?:_[1-9１-９][0-9０-９]*)*$/u;
 const itemCoordinate = z.union([
   positiveInteger.describe('Positive item number.'),
   z
@@ -17,25 +18,23 @@ const itemCoordinate = z.union([
 
 /** Validate each component before using a branch as an index coordinate. */
 export function isItemBranch(value: string): boolean {
-  return (
-    itemBranch.test(value) && value.split('_').every((part) => Number.isSafeInteger(Number(part)))
-  );
+  return value.includes('_') && isProvisionNumber(value);
 }
 
-/** Check the canonical XML number used by an operative article. */
-export function isArticleNumber(value: string): boolean {
+/** Check that each component of an XML article or item number is a positive safe integer. */
+export function isProvisionNumber(value: string): boolean {
   return branch.test(value) && value.split('_').every((part) => Number.isSafeInteger(Number(part)));
 }
 
-/** Public object form of a provision address. */
-export const provisionInputSchema = z
+/** Structured coordinates emitted by a provision outline. */
+export const provisionChildAddressSchema = z
   .strictObject({
     article: z
       .union([
         positiveInteger.describe('Positive article number.'),
         z
           .string()
-          .regex(/^[1-9１-９][0-9０-９]*(?:_[1-9１-９][0-9０-９]*)*$/u)
+          .regex(inputCoordinate)
           .describe('Article number with optional underscore-separated branches.'),
       ])
       .describe('Article number or branch, such as 4_3_2.'),
@@ -51,8 +50,26 @@ export const provisionInputSchema = z
   })
   .describe('Structured Japanese provision coordinates.');
 
+/** Public object input retains decimal strings so submitted and deferred addresses round-trip. */
+export const provisionInputSchema = provisionChildAddressSchema
+  .extend({
+    item: z
+      .union([
+        positiveInteger.describe('Positive item number.'),
+        z
+          .string()
+          .regex(inputCoordinate)
+          .describe('Positive decimal item number or underscore-separated item branch.'),
+      ])
+      .optional()
+      .describe(
+        'Item number (号) such as 3 or "3", or branch such as "3_2". Omit the paragraph only for a sole first paragraph.',
+      ),
+  })
+  .describe('Structured Japanese provision coordinates.');
+
 /** Parsed coordinates use a string for all article numbers, including branches. */
-export const provisionAddressSchema = provisionInputSchema.extend({
+export const provisionAddressSchema = provisionChildAddressSchema.extend({
   article: z
     .string()
     .regex(branch)
@@ -161,9 +178,13 @@ export function parseAddress(
 ): ProvisionAddress | undefined {
   if (typeof input !== 'string') {
     const article = String(input.article).normalize('NFKC');
-    const item = typeof input.item === 'string' ? input.item.normalize('NFKC') : input.item;
-    if (!isArticleNumber(article) || (typeof item === 'string' && !isItemBranch(item)))
-      return undefined;
+    if (!isProvisionNumber(article)) return undefined;
+    let item = input.item;
+    if (typeof item === 'string') {
+      const coordinate = item.normalize('NFKC');
+      if (!isProvisionNumber(coordinate)) return undefined;
+      item = coordinate.includes('_') ? coordinate : Number(coordinate);
+    }
     return {
       ...input,
       article,

@@ -37,7 +37,7 @@ const filters = z.object({
 export const listRevisions = tool('jplaw_list_revisions', {
   title: 'List Japanese Law Revisions',
   description:
-    'Trace past, current, and not-yet-enforced versions of one national law, in e-Gov’s newest-first order. Use a returned law_revision_id with jplaw_get_law or jplaw_get_provision to read that exact version.',
+    'Trace past, current, and not-yet-enforced versions of one national law, in e-Gov’s newest-first order. Use law_revision_id with jplaw_get_law or jplaw_get_provision to read that exact version. Use amendment_law_id with jplaw_search_laws to find other laws changed by the same amendment.',
   annotations: { readOnlyHint: true, idempotentHint: true, openWorldHint: true },
   input: filters.extend({
     law: z

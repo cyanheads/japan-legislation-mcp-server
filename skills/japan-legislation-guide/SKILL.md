@@ -4,7 +4,7 @@ description: Use jplaw_* to verify a Japanese legal citation, turn a statutory s
 license: Apache-2.0
 metadata:
   author: "cyanheads"
-  version: "1.0"
+  version: "1.1"
 ---
 
 ## Scope
@@ -18,7 +18,7 @@ Use the keyless e-Gov corpus for Japanese national legislation. Use a local sour
 | Law ID | Copy the matched identity from `jplaw_lookup_citation` or `jplaw_search_laws`. Resolve any returned candidates using the published law number, issuer, or title before reading text. |
 | Revision ID | Copy the exact ID from `jplaw_list_revisions`, a law or provision read, or the matching `jplaw_search_text` result. A keyword preview belongs to the revision reported with that preview. |
 | Part selector or supplement occurrence | Find the canonical part selector in a `jplaw_get_law` outline. Number supplement occurrences from 1 in document order, across both original and amendment supplements. Use either value only with the revision that supplied it. |
-| Provision address | Reuse the `provision` string from `jplaw_lookup_citation`, the `address` from a scoped `jplaw_search_text` match, or the child `address` from a `jplaw_get_provision` outline outcome. |
+| Provision address | Reuse the `provision` string from `jplaw_lookup_citation`, an `address` supplied by a scoped `jplaw_search_text` match, or the child `address` from a `jplaw_get_provision` outline outcome. |
 
 ## Gates
 
@@ -33,6 +33,6 @@ For a citation such as `平成十五年法律第五十七号第二条`, resolve 
 
 ## Workflows
 
-- **Find the source of a phrase.** Use `keyword_syntax` in `jplaw_list_reference` for e-Gov's cross-law Boolean and wildcard syntax. After selecting a candidate revision, switch to literal Japanese terms in `jplaw_search_text`. Space-separated terms must occur in one addressable paragraph, or in one article if it has no addressable paragraphs. Reopen a hit by passing its returned address and revision to `jplaw_get_provision`. Use `jplaw_get_law` to inspect tables or standalone text outside the scoped provision search.
+- **Find the source of a phrase.** Use `keyword_syntax` in `jplaw_list_reference` for e-Gov's cross-law Boolean and wildcard syntax. After selecting a candidate revision, switch to literal Japanese terms in `jplaw_search_text`. Terms must occur in one search unit. Paragraphs include their inline tables and lists. A caption can match at article scope. Pass a hit’s `selector` and revision to `jplaw_get_law` to read it, including a standalone paragraph with no `address`. If the hit supplies an `address`, you can also read it with `jplaw_get_provision`. Use `jplaw_get_law` for material in detached appendices.
 - **Recover a passage from an outline.** If an oversized provision returns child addresses, read the relevant child with `jplaw_get_provision`. If the passage includes surrounding prose or nested material, pass the outline's parent selector to `jplaw_get_law` and page through the text. For a repeated Japanese part label, choose among the returned canonical selectors using the same revision's outline.
-- **Trace an amendment.** A catalog date filter checks the single revision selected for each law. To find every revision in a window for one law, use `jplaw_list_revisions` and page through the filtered history. If the amending Act has no standalone text in e-Gov, open the affected law's revision and use the amending law number to find the amendment supplement in its `jplaw_get_law` outline.
+- **Trace an amendment.** A catalog date filter checks the single revision selected for each law. To find every revision in a window for one law, use `jplaw_list_revisions` and page through the filtered history. To find the other laws changed by that Act, copy `amendment_law_id` from the revision into `jplaw_search_laws` with `status: "all"`. Start with `asof` omitted. A dated view may select different revisions or return fewer laws. Open a returned revision and use the amending law number to find its supplement in the `jplaw_get_law` outline.

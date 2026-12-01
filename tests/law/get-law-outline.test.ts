@@ -37,9 +37,7 @@ const body = `
 
 let law: typeof getLaw;
 
-beforeEach(async () => {
-  vi.resetModules();
-  ({ getLaw: law } = await import('@/mcp-server/tools/definitions/get-law.tool.js'));
+function stubLawBody(body: string) {
   const metadata = wireLaw(lawId, 'Act', '新制度法');
   stubFetch(() =>
     Response.json({
@@ -49,6 +47,12 @@ beforeEach(async () => {
       ).toString('base64'),
     }),
   );
+}
+
+beforeEach(async () => {
+  vi.resetModules();
+  ({ getLaw: law } = await import('@/mcp-server/tools/definitions/get-law.tool.js'));
+  stubLawBody(body);
 });
 
 afterEach(() => vi.unstubAllGlobals());
@@ -190,6 +194,88 @@ it('preserves missing, ambiguous and invalid selectors in outline mode', async (
     JsonRpcErrorCode.InvalidParams,
     'outline',
   );
+});
+
+it('treats an empty part as omitted and keeps a missing canonical selector distinct from malformed syntax', async () => {
+  expectJsonResult(await runToolContract(law, { ...query, part: '  ' }), {
+    found: true,
+    view: 'outline',
+  });
+  const missing = await runToolContract(law, { ...query, part: 'LawBody[1]/TOC[2]' });
+  expectJsonResult(missing, {
+    found: false,
+    guidance: expect.stringContaining('canonical selector'),
+  });
+  expect(missing.structuredContent).not.toHaveProperty('candidate_selectors');
+});
+
+it('opens root aliases from their element kinds even if the TOC is absent from the outline', async () => {
+  stubLawBody(
+    '<EnactStatement>ここに公布する。</EnactStatement><TOC><TOCLabel>目次</TOCLabel></TOC><MainProvision/>',
+  );
+  const outline = await runToolContract(law, query);
+  expectJsonResult(outline, {
+    total_count: 2,
+    outline: [{ selector: `${root}/EnactStatement[1]` }, { selector: main }],
+  });
+  for (const [part, selector] of [
+    ['本則', main],
+    ['目次', `${root}/TOC[1]`],
+    ['制定文', `${root}/EnactStatement[1]`],
+  ] as const) {
+    expectJsonResult(await runToolContract(law, { ...query, part }), {
+      found: true,
+      selection: { selector },
+      units: part === '本則' ? [] : [{ selector }],
+    });
+    expectJsonResult(await runToolContract(law, { ...query, part, view: 'outline' }), {
+      found: true,
+      selection: { selector },
+      outline: [],
+    });
+  }
+});
+
+it('distinguishes missing root aliases from same-kind ambiguity and replays offered selectors', async () => {
+  stubLawBody(
+    '<EnactStatement>最初。</EnactStatement><EnactStatement>次の文。</EnactStatement><MainProvision/>',
+  );
+  const missing = await runToolContract(law, { ...query, part: '目次' });
+  expectJsonResult(missing, { found: false });
+  expect(missing.structuredContent).not.toHaveProperty('candidate_selectors');
+  const candidates = [`${root}/EnactStatement[1]`, `${root}/EnactStatement[2]`];
+  expectJsonResult(await runToolContract(law, { ...query, part: '制定文' }), {
+    found: false,
+    candidate_selectors: candidates,
+    guidance: expect.stringContaining('canonical selector'),
+  });
+  for (const part of candidates)
+    expectJsonResult(await runToolContract(law, { ...query, part }), {
+      found: true,
+      units: [{ selector: part }],
+    });
+});
+
+it('accepts equivalent appendix ordinals, preserves title suffixes, and reports ambiguity', async () => {
+  stubLawBody(
+    '<MainProvision/><AppdxTable><AppdxTableTitle>別表第一</AppdxTableTitle></AppdxTable><AppdxNote><AppdxNoteTitle>別記第十二の二（配置図）</AppdxNoteTitle></AppdxNote><AppdxStyle><AppdxStyleTitle>様式第二</AppdxStyleTitle></AppdxStyle><AppdxStyle><AppdxStyleTitle>様式第２</AppdxStyleTitle></AppdxStyle>',
+  );
+  for (const part of ['別表第1', '別表第１', '別表第一'])
+    expectJsonResult(await runToolContract(law, { ...query, part }), {
+      found: true,
+      selection: { selector: `${root}/AppdxTable[1]` },
+    });
+  expectJsonResult(await runToolContract(law, { ...query, part: '別記第12の２（配置図）' }), {
+    found: true,
+    selection: { selector: `${root}/AppdxNote[1]` },
+  });
+  expectJsonResult(await runToolContract(law, { ...query, part: '別記第十二の二' }), {
+    found: false,
+  });
+  expectJsonResult(await runToolContract(law, { ...query, part: '様式第二' }), {
+    found: false,
+    candidate_selectors: [`${root}/AppdxStyle[1]`, `${root}/AppdxStyle[2]`],
+  });
 });
 
 it('reads the whole law for explicit text without a part and only applies outline mode to outlines', async () => {

@@ -12,6 +12,7 @@ import {
   controlKeywordDeadline,
   expectError,
   expectJsonResult,
+  responseText,
   stubFetch,
   wireLaw,
 } from './fixtures.js';
@@ -19,6 +20,33 @@ import {
 afterEach(() => {
   vi.unstubAllGlobals();
   vi.restoreAllMocks();
+});
+
+it('preserves e-Gov keyword rejections and the reference recovery hint', async () => {
+  const keyword = '(個人情報';
+  const fetchMock = stubFetch((url) => {
+    expect(url.pathname).toBe('/api/2/keyword');
+    expect(url.searchParams.get('keyword')).toBe(keyword);
+    return Response.json(
+      { code: '400019', message: '検索ワード（keyword）が未設定又は誤っています。' },
+      { status: 400 },
+    );
+  });
+  const hint = 'Call jplaw_list_reference with topic upstream_errors to check the reported code.';
+  const result = await runToolContract(searchText, { keyword });
+  expectError(result, JsonRpcErrorCode.InvalidParams, hint);
+  expect(responseText(result)).toContain('400019');
+  expect(result.structuredContent).toMatchObject({
+    error: {
+      data: {
+        reason: 'upstream_rejected_query',
+        status: 400,
+        upstream_code: '400019',
+        recovery: { hint },
+      },
+    },
+  });
+  expect(fetchMock).toHaveBeenCalledOnce();
 });
 
 it('keeps the cross-law result shape when a date is supplied without a law selector', async () => {
@@ -73,7 +101,7 @@ it('refills filtered short pages using the exact upstream cursor and full pages'
     expect(params.get('law_type')).toBe('Act,CabinetOrder');
     expect(params.get('category_cd')).toBe('024,040');
     expect(params.get('asof')).toBe('2017-04-01');
-    expect(params.get('keyword')).toBe('(保険|共済) 給付');
+    expect(params.get('keyword')).toBe('保険|共済');
     expect(params.get('highlight_tag')).toBe('mark');
     expect(params.get('sentence_text_size')).toBe('1000');
     expect(params.has('sentences_limit')).toBe(false);
@@ -100,7 +128,7 @@ it('refills filtered short pages using the exact upstream cursor and full pages'
     });
   });
   const result = await runToolContract(searchText, {
-    keyword: '(保険|共済) 給付',
+    keyword: '保険|共済',
     law_types: ['Act,CabinetOrder'],
     sections: ['mainprovision'],
     categories: ['024', '040'],

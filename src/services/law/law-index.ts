@@ -6,8 +6,8 @@ import { z } from '@cyanheads/mcp-ts-core';
 import type { Element } from '@xmldom/xmldom';
 import { elements, type Figure, renderXml } from './law-xml.js';
 import {
-  isArticleNumber,
   isItemBranch,
+  isProvisionNumber,
   numeral,
   type ProvisionAddress,
   parseJapaneseNumber,
@@ -24,6 +24,10 @@ const defaultLabels = new Map([
   ['LawBody', '全部'],
 ]);
 const appendix = /^(?:SupplProvision)?Appdx(?!.*Title$)/u;
+const rootPartKinds = new Map([...defaultLabels].map(([kind, label]) => [label, kind]));
+const appendixLabel = '(?:別[表記図紙]|附[表図]|様式)';
+const recognizedLabel = new RegExp(`^(?:前文|附則|${appendixLabel})`, 'u');
+const appendixOrdinal = new RegExp(`^(${appendixLabel}第)(${numeral}(?:の${numeral})*)`, 'u');
 /** Revision-relative paths emitted by the XML index. */
 export const canonicalSelector = /^LawBody\[1\](?:\/[A-Za-z][A-Za-z0-9]*\[[1-9]\d*\])*$/u;
 const structureToken = new RegExp(`第(${numeral})(編|章|節|款|目)((?:の${numeral})*)`, 'gu');
@@ -64,6 +68,14 @@ type OperativeScope = {
   ranges: { start: string; end: string; node: IndexedNode }[];
 };
 
+type SearchableProvision = {
+  element: Element;
+  selector: string;
+  label: string;
+  standaloneNumber?: number;
+  address?: Pick<ProvisionAddress, 'article' | 'paragraph' | 'supplement'>;
+};
+
 function child(node: Element, name: string): Element | undefined {
   return elements(node).find((element) => element.tagName === name);
 }
@@ -74,6 +86,15 @@ function text(node: Element | undefined): string | undefined {
 
 function normalizeLabel(label: string): string {
   return label.normalize('NFKC').replace(/\s/gu, '');
+}
+
+function normalizeAppendixOrdinal(label: string): string {
+  return label.replace(appendixOrdinal, (match, prefix: string, ordinal: string) => {
+    const numbers = ordinal.split('の').map(parseJapaneseNumber);
+    return numbers.every((number) => number !== undefined && number > 0)
+      ? prefix + numbers.join('の')
+      : match;
+  });
 }
 
 function structurePath(value: string, exact = false): string[] | undefined {
@@ -213,9 +234,8 @@ export class LawIndex {
   private readonly outlineNodes: IndexedNode[] = [];
   private readonly main: OperativeScope = { articles: new Map(), ranges: [] };
   private readonly supplements: OperativeScope[] = [];
-  private readonly operativeArticles: {
+  private readonly operativeNodes: {
     node: IndexedNode;
-    article: string;
     scope: OperativeScope;
   }[] = [];
   private readonly attachments: ReadonlyMap<string, Figure>;
@@ -279,8 +299,10 @@ export class LawIndex {
         if (start && end && node.entry.deletion_label) scope.ranges.push({ start, end, node });
         else {
           scope.articles.set(num, node);
-          this.operativeArticles.push({ node, article: num, scope });
+          this.operativeNodes.push({ node, scope });
         }
+      } else if (kind === 'Paragraph') {
+        this.operativeNodes.push({ node, scope });
       } else if (mainContainers.has(kind) || kind === 'SupplProvision') {
         if (headings.has(kind) && scope === this.main) {
           const entries = tocHeadings.get(matchKey(node));
@@ -342,21 +364,37 @@ export class LawIndex {
   }
 
   /** Yield addressable operative text units in document order, pinned to their supplement. */
-  *searchableProvisions() {
-    for (const { node, article, scope } of this.operativeArticles) {
-      if (
-        node.entry.deletion_label ||
-        scope.articles.get(article) !== node ||
-        !isArticleNumber(article)
-      )
-        continue;
-      const address = { article, ...(scope.occurrence && { supplement: scope.occurrence }) };
-      const articleLabel = node.entry.label;
-      const paragraphs = numberedParagraphs(directParagraphs(node));
-      if (!paragraphs.length) {
-        yield { element: node.element, selector: node.entry.selector, articleLabel, address };
+  *searchableProvisions(): Generator<SearchableProvision> {
+    for (const { node, scope } of this.operativeNodes) {
+      const number = node.element.getAttribute('Num');
+      if (node.entry.kind === 'Paragraph') {
+        yield {
+          element: node.element,
+          selector: node.entry.selector,
+          label: scope.occurrence ? '附則' : '本則',
+          standaloneNumber: Number(number),
+        };
         continue;
       }
+      if (
+        !number ||
+        node.entry.deletion_label ||
+        scope.articles.get(number) !== node ||
+        !isProvisionNumber(number)
+      )
+        continue;
+      const address = {
+        article: number,
+        ...(scope.occurrence && { supplement: scope.occurrence }),
+      };
+      const label = `${scope.occurrence ? '附則' : ''}${node.entry.label}`;
+      const paragraphs = numberedParagraphs(directParagraphs(node));
+      if (!paragraphs.length) {
+        yield { element: node.element, selector: node.entry.selector, label, address };
+        continue;
+      }
+      const caption = child(node.element, 'ArticleCaption');
+      if (caption) yield { element: caption, selector: node.entry.selector, label, address };
       const seen = new Set<number>();
       for (const { node: paragraph, number } of paragraphs) {
         if (seen.has(number)) continue;
@@ -364,7 +402,7 @@ export class LawIndex {
         yield {
           element: paragraph.element,
           selector: paragraph.entry.selector,
-          articleLabel,
+          label,
           address: { ...address, paragraph: number },
         };
       }
@@ -392,8 +430,12 @@ export class LawIndex {
     }
     const label = normalizeLabel(part);
     if (label === '全部') return { kind: 'found', node: this.root };
+    const rootKind = rootPartKinds.get(label);
     const path = structurePath(part, true);
-    const matches = this.outlineNodes.filter((node) => {
+    const ordinal = normalizeAppendixOrdinal(label);
+    const candidates = rootKind ? this.root.children : this.outlineNodes;
+    const matches = candidates.filter((node) => {
+      if (rootKind) return node.entry.kind === rootKind;
       if (path) {
         if (!headings.has(node.entry.kind)) return false;
         const actual = [
@@ -412,15 +454,15 @@ export class LawIndex {
       }
       if (label === '附則')
         return node.entry.kind === 'SupplProvision' && !node.entry.amending_law_num;
-      if (label === '前文') return node.entry.kind === 'Preamble';
+      const candidateLabel = normalizeLabel(node.entry.label);
+      if (appendix.test(node.entry.kind))
+        return normalizeAppendixOrdinal(candidateLabel) === ordinal;
       return (
-        (headings.has(node.entry.kind) ||
-          appendix.test(node.entry.kind) ||
-          node.entry.kind === 'SupplProvision') &&
-        normalizeLabel(node.entry.label) === label
+        (headings.has(node.entry.kind) || node.entry.kind === 'SupplProvision') &&
+        candidateLabel === label
       );
     });
-    if (!matches.length && !path && !/^(?:前文|附則|別[表記図紙]|附[表図]|様式)/u.test(label))
+    if (!matches.length && !rootKind && !path && !recognizedLabel.test(label))
       return { kind: 'invalid' };
     return matches.length === 1 && matches[0]
       ? { kind: 'found', node: matches[0] }

@@ -100,7 +100,7 @@ const reference: Record<z.infer<typeof topicSchema>, Entry[]> = {
       code: '第二条第三号の二',
       label: 'Article 2, item 3-2 of its sole first paragraph',
       detail:
-        'Use {"article": 2, "item": "3_2"} when the selected revision has only paragraph 1. For an ordinary item, use a number such as 3.',
+        'Use {"article": 2, "item": "3_2"} when the selected revision has only paragraph 1. For an ordinary item, use a positive integer such as 3 or a decimal string such as "3" or "３".',
     },
     {
       code: '附則第二条',
@@ -125,11 +125,6 @@ const reference: Record<z.infer<typeof topicSchema>, Entry[]> = {
     { code: '保険|共済', label: 'OR', detail: 'Separate alternatives with |.' },
     { code: '保険 !給付', label: 'NOT', detail: 'Prefix the excluded term with !.' },
     {
-      code: '(保険|共済) 給付',
-      label: 'Grouping',
-      detail: 'Group subexpressions with parentheses.',
-    },
-    {
       code: '保*料',
       label: 'Wildcards',
       detail:
@@ -153,7 +148,7 @@ const reference: Record<z.infer<typeof topicSchema>, Entry[]> = {
       code: '一部改正法',
       label: 'Amending Acts',
       detail:
-        'Find the effects of amendments via jplaw_list_revisions and amendment 附則 in jplaw_get_law. e-Gov may omit the amending Act as a standalone document.',
+        'Pass an amendment_law_id from jplaw_list_revisions to jplaw_search_laws with status all to include every repeal status. Read the amendment 附則 in jplaw_get_law. e-Gov may omit the amending Act as a standalone document.',
     },
   ],
   upstream_errors: [
@@ -176,6 +171,11 @@ const reference: Record<z.infer<typeof topicSchema>, Entry[]> = {
       code: '400015',
       label: 'Invalid sort field',
       detail: 'Use the sort choices exposed by jplaw_search_laws.',
+    },
+    {
+      code: '400019',
+      label: 'Missing or invalid keyword expression',
+      detail: 'Call jplaw_list_reference with topic keyword_syntax to check the query.',
     },
     {
       code: '400021',

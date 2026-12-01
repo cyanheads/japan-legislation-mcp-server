@@ -60,7 +60,7 @@ it.each([
   ['identifiers', '415AC0000000057', '321CONSTITUTION'],
   ['provision_addresses', '第三条の二', '4_3_2'],
   ['provision_addresses', '第二条第三号の二', '"item": "3_2"'],
-  ['keyword_syntax', '(保険|共済) 給付', 'Grouping'],
+  ['provision_addresses', '第二条第三号の二', 'decimal string such as "3" or "３"'],
   ['coverage', '2017-04-01', 'Earliest supported historical date'],
   ['upstream_errors', '404001', 'Restart at offset 0'],
 ] as const)('returns reference entries for %s', async (topic, code, fragment) => {
@@ -76,6 +76,45 @@ it.each([
   expect(rendered).toContain(`\`${code}\``);
   expect(rendered).toContain(fragment);
   expect(rendered).toContain(specification);
+});
+
+it('explains e-Gov keyword error 400019 offline on both response surfaces', async () => {
+  const fetchMock = stubFetch(() => {
+    throw new Error('Unexpected fetch');
+  });
+  const detail = 'Call jplaw_list_reference with topic keyword_syntax to check the query.';
+  const result = await runToolContract(listReference, { topic: 'upstream_errors' });
+  const entry = { code: '400019', label: 'Missing or invalid keyword expression', detail };
+  expect(result.structuredContent).toMatchObject({
+    entries: expect.arrayContaining([entry]),
+  });
+  expect(responseText(result)).toContain(`- \`400019\` — ${entry.label}. ${detail}`);
+  expect(fetchMock).not.toHaveBeenCalled();
+});
+
+it('links an amending Act in revision history to the affected laws', async () => {
+  const result = await runToolContract(listReference, { topic: 'coverage' });
+  const pivot = /amendment_law_id.*jplaw_search_laws.*status.*all/u;
+  expect(result.structuredContent).toMatchObject({
+    entries: expect.arrayContaining([
+      expect.objectContaining({ code: '一部改正法', detail: expect.stringMatching(pivot) }),
+    ]),
+  });
+  expect(responseText(result)).toMatch(pivot);
+});
+
+it('lists supported cross-law keyword examples in both response surfaces', async () => {
+  const result = await runToolContract(listReference, { topic: 'keyword_syntax' });
+  const examples = [
+    { code: '保険 給付', label: 'AND' },
+    { code: '保険|共済', label: 'OR' },
+    { code: '保険 !給付', label: 'NOT' },
+    { code: '保*料', label: 'Wildcards' },
+  ];
+  expect(result.structuredContent).toMatchObject({ entries: examples });
+  for (const { code, label } of examples)
+    expect(responseText(result)).toContain(`- \`${code}\` — ${label}`);
+  expect(responseText(result)).not.toContain('(保険|共済) 給付');
 });
 
 it('rejects a blank form value as an invalid topic', async () => {

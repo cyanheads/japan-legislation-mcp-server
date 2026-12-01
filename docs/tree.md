@@ -1,6 +1,6 @@
 # japan-legislation-mcp-server - Directory Structure
 
-Generated on: 2026-11-30 20:57:21
+Generated on: 2026-12-01 16:50:52
 
 ```text
 japan-legislation-mcp-server/
@@ -159,6 +159,7 @@ japan-legislation-mcp-server/
 │   │   ├── catalog/
 │   │   │   ├── catalog-filters.ts
 │   │   │   ├── catalog-service.ts
+│   │   │   ├── fold-law-name.ts
 │   │   │   └── law-number.ts
 │   │   ├── egov/
 │   │   │   ├── egov-client.ts

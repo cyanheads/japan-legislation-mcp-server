@@ -22,7 +22,7 @@ export const getLaw = tool('jplaw_get_law', {
       .trim()
       .optional()
       .describe(
-        'Japanese part label, structure path, or canonical selector from this revision. Use 全部 for the whole law.',
+        'Japanese part label (such as 本則, 制定文, 目次, or 別表第1), structure path, or canonical selector from this revision. Use 全部 for the whole law.',
       ),
     view: z
       .enum(['outline', 'text'])

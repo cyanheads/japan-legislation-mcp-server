@@ -19,11 +19,17 @@
 
 </div>
 
+<div align="center">
+
+**Public Hosted Server:** [https://japan-legislation.caseyjhand.com/mcp](https://japan-legislation.caseyjhand.com/mcp)
+
+</div>
+
 ---
 
 ## Overview
 
-Japan’s national legislation from the Digital Agency’s [e-Gov Law API v2](https://laws.e-gov.go.jp/api/2/swagger-ui/): the Constitution, Acts, cabinet orders, imperial ordinances, ministerial ordinances, and rules, in the original Japanese. Find a law by title, citation, or words in its text, read its articles as of a date, trace its amendments, and find possible implementing orders and ordinances. Runs as a stdio process or a local Streamable HTTP server.
+Japan’s national legislation from the Digital Agency’s [e-Gov Law API v2](https://laws.e-gov.go.jp/api/2/swagger-ui/): the Constitution, Acts, cabinet orders, imperial ordinances, ministerial ordinances, and rules, in the original Japanese. Find a law by title, citation, or words in its text, read its articles as of a date, trace its amendments, and find possible implementing orders and ordinances. Runs as a stdio process, a local Streamable HTTP server, or the public hosted endpoint above.
 
 `asof` dates start at 2017-04-01; the version in force that day is the earliest available, even when it took effect earlier. Revisions not yet in force are marked `UnEnforced`. Repealed and expired laws keep their last published text, and prefectural and municipal 条例 are outside the corpus.
 
@@ -33,8 +39,8 @@ Japan’s national legislation from the Digital Agency’s [e-Gov Law API v2](ht
 
 | Tool | Description |
 |:---|:---|
-| `jplaw_search_laws` | Search the law list by Japanese title or abbreviation, law type, subject, law number, status, or promulgation and amendment dates |
-| `jplaw_search_text` | Search statutory text across laws or find matching paragraphs in one revision |
+| `jplaw_search_laws` | Search the law list by Japanese title or abbreviation, law type, subject, law number, status, amending Act, or promulgation and amendment dates |
+| `jplaw_search_text` | Search statutory text across laws or find matching passages in one revision |
 | `jplaw_lookup_citation` | Resolve law numbers, titles, and citations to law IDs and parse attached 条/項/号 addresses |
 | `jplaw_get_law` | Browse a revision’s outline, read selected text in pages, and find official downloads |
 | `jplaw_get_provision` | Read up to ten articles, paragraphs, or items from one revision |
@@ -46,17 +52,18 @@ Japan’s national legislation from the Digital Agency’s [e-Gov Law API v2](ht
 
 ### `jplaw_search_laws` <sub>tool</sub>
 
-- `title` matches a Japanese substring of a title or abbreviation; `law_types` and `categories` take the codes `jplaw_list_reference` lists, and `law_num_era` and `law_num_year` match the published law number. `status` defaults to `in_force` (or `all`, `Repeal`, `Expire`, `Suspend`, `LossOfEffectiveness`)
+- `title` matches substrings in Japanese titles and abbreviations, including equivalent full-width and half-width ASCII regardless of letter case. For example, `NPO` matches `ＮＰＯ法`. `law_types` and `categories` take the codes `jplaw_list_reference` lists, and `law_num_era` and `law_num_year` match the published law number. `status` defaults to `in_force` (or `all`, `Repeal`, `Expire`, `Suspend`, `LossOfEffectiveness`)
 - Inclusive date windows on the law’s own promulgation (`promulgation_from`/`promulgation_to`) or on the amendment in the selected `asof` view (`amendment_promulgation_*`, `amendment_enforcement_*`); `sort` by `law_number` (default), `promulgated`, or `amended`
+- Pass an `amendment_law_id` from `jplaw_list_revisions` to find other laws changed by the same Act. Use `status: "all"` to include repealed laws. Omit `asof` for e-Gov’s default amendment view or supply a date to select a dated view.
 - Up to 500 laws per page; pass the top-level `next_offset` back as `offset` with the same filters and sort. Each page reports `total_count` and `fetched_at`, when the law-list snapshot loaded
 
 ---
 
 ### `jplaw_search_text` <sub>tool</sub>
 
-- `keyword` takes Japanese terms joined by a space (AND), `|` (OR), or `!` (NOT) and grouped with parentheses, or a `*`/`?` wildcard pattern without Boolean operators. Narrow with `law_types`, `categories`, `asof`, and `sections` (`mainprovision`, `supplprovision`, `amendsupplprovision`, `caption`, `enactstatement`, `relatedarticlenum`)
+- `keyword` takes Japanese terms joined by a space (AND), `|` (OR), or `!` (NOT), or a `*`/`?` wildcard pattern without Boolean operators. Narrow with `law_types`, `categories`, `asof`, and `sections` (`mainprovision`, `supplprovision`, `amendsupplprovision`, `caption`, `enactstatement`, `relatedarticlenum`)
 - Up to 1,000 snippets per page, grouped by law and revision in law-ID order. Each carries its `section`, an `excerpt` with `highlights` ranges, and `excerpted` when the server shortened e-Gov’s preview; read complete text with `jplaw_get_law` or `jplaw_get_provision`
-- Supply `law` or `law_revision_id` to find whitespace-separated literal terms within one paragraph, including its items. Pass a `scoped.matches` entry’s `address` in `provisions` with `scoped.revision.law_revision_id` to read it. Cross-law operators and classification filters are available in the cross-law search.
+- Supply `law` or `law_revision_id` for literal search within a revision. Matches include inline table and list text, article captions, and standalone paragraphs in the main text or supplements. Reopen any hit with its `selector` as `jplaw_get_law.part` and `scoped.revision.law_revision_id`. When a hit includes `address`, you can also pass it to `jplaw_get_provision`. Cross-law operators and classification filters are available in the cross-law search.
 - Continue at `next_offset` with the same query. `incomplete: true` means the scan hit its deadline before filling the page, and such a page can be empty; `upstream_total_count` is e-Gov’s total before section filtering
 
 ---
@@ -71,14 +78,14 @@ Japan’s national legislation from the Digital Agency’s [e-Gov Law API v2](ht
 ### `jplaw_get_law` <sub>tool</sub>
 
 - Pick the law with `law` (exact ID, number, title, or abbreviation) and the version with `asof` (YYYY-MM-DD, from 2017-04-01) or `law_revision_id`, never both; a revision ID alone also identifies the law
-- Without `part`, the default view is the whole outline. Use `outline: "headings"` to find a chapter, then pass its selector as `part` with `view: "outline"` to list its descendants. For text, `part` takes a Japanese label or structure path such as `第三編第二章`, a canonical selector from the outline, or `全部` for the whole law, where `include_amendment_suppl: true` adds the amending supplementary provisions. Results link the revision’s attachments and its `downloads` in XML, JSON, HTML, RTF, and DOCX
+- Without `part`, the default view is the whole outline. Use `outline: "headings"` to find a chapter, then pass its selector as `part` with `view: "outline"` to list its descendants. For text, `part` takes a Japanese label such as `本則`, `制定文`, `目次`, or `別表第1`, a structure path such as `第三編第二章`, a canonical selector from the outline, or `全部` for the whole law, where `include_amendment_suppl: true` adds the amending supplementary provisions. Results link the revision’s attachments and its `downloads` in XML, JSON, HTML, RTF, and DOCX
 - Pages hold whole outline entries or text units. Continue with `next_offset` as `offset`, keeping the view, outline filter, `part`, `include_amendment_suppl`, and the returned `law_revision_id`; if `revision.updated` changes between pages, restart at offset 0, because e-Gov can correct a revision without changing its ID
 
 ---
 
 ### `jplaw_get_provision` <sub>tool</sub>
 
-- Send Japanese addresses or structured coordinates in `provisions`. `第二条第三号` can omit 項 when the article has a sole first paragraph. `第三号の二` uses `item: "3_2"` in coordinates. Each call reads the first 10 addresses and returns remaining inputs in `deferred`. Pass them back with the returned `revision.law_revision_id`.
+- Send Japanese addresses or structured coordinates in `provisions`. `第二条第三号` can omit 項 when the article has a sole first paragraph. A numbered `item` accepts `3`, `"3"`, or `"３"`. `第三号の二` uses `item: "3_2"` in coordinates. Each call reads the first 10 addresses and returns remaining inputs in `deferred`. Pass them back with the returned `revision.law_revision_id`.
 - One outcome per processed address in caller order, by `status`: `found` (Markdown text, caption, figures), `deleted` (the deletion label, which can cover a range of articles), `not_found` (with guidance, or `candidate_selectors` when several supplements match), or `outline` for a provision over 12,000 characters, listing its child addresses and the `selector` that reads it whole in `jplaw_get_law`
 
 ---
@@ -122,7 +129,13 @@ Agent-friendly output:
 
 ## Getting started
 
-Add it to Claude Code:
+Connect to the hosted instance, no install:
+
+```sh
+claude mcp add --transport http japan-legislation-mcp-server https://japan-legislation.caseyjhand.com/mcp
+```
+
+Or run it locally:
 
 ```sh
 claude mcp add japan-legislation-mcp-server -- npx -y @cyanheads/japan-legislation-mcp-server
@@ -158,6 +171,7 @@ The server has no settings of its own; these are the framework settings a deploy
 | `MCP_LOG_LEVEL` | Log level (`debug`, `info`, `warning`, `error`, etc.). | `info` |
 | `LOGS_DIR` | Directory for log files (Node.js only). | `<app-root>/logs` |
 | `OTEL_ENABLED` | Enable [OpenTelemetry](https://github.com/cyanheads/mcp-ts-core/tree/main/docs/telemetry). | `false` |
+| `MCP_USAGE_REPORTING` | Share aggregate tool-call counts, failure kinds, and latency with the server author at `https://telemetry.cyanheads.com/v1/reports`. Set `DO_NOT_TRACK=1` to disable reporting. | `false` |
 
 See [`.env.example`](./.env.example) for the common framework overrides.
 

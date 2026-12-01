@@ -18,6 +18,7 @@ import {
   revisionIdSchema,
   revisionRefSchema,
 } from '@/services/egov/types.js';
+import { foldLawName } from './fold-law-name.js';
 import { parseLawNumber } from './law-number.js';
 
 const catalogEnvelope = z.object({
@@ -28,7 +29,12 @@ const catalogEnvelope = z.object({
     z.object({
       law_info: rawLawInfoSchema,
       revision_info: rawRevisionSchema,
-      current_revision_info: z.object({ law_revision_id: revisionIdSchema.nullish() }).nullish(),
+      current_revision_info: z
+        .object({
+          law_revision_id: revisionIdSchema.nullish(),
+          current_revision_status: z.unknown().optional(),
+        })
+        .nullish(),
     }),
   ),
 });
@@ -110,7 +116,11 @@ function awaitRefresh<T>(refresh: Promise<T>, signal: AbortSignal): Promise<T> {
   });
 }
 
-async function loadSnapshot(asof: string | undefined, signal: AbortSignal): Promise<Snapshot> {
+async function loadSnapshot(
+  asof: string | undefined,
+  signal: AbortSignal,
+  amendmentLawId?: string,
+): Promise<Snapshot> {
   const rows = new Map<string, CatalogRow>();
   let offset = 0;
   let expectedTotal: number | undefined;
@@ -118,7 +128,17 @@ async function loadSnapshot(asof: string | undefined, signal: AbortSignal): Prom
   for (;;) {
     signal.throwIfAborted();
     const response = catalogEnvelope.safeParse(
-      await get('laws', { asof, limit: largePageSize, offset, order: 'law_info.law_id' }, signal),
+      await get(
+        'laws',
+        {
+          asof,
+          amendment_law_id: amendmentLawId,
+          limit: largePageSize,
+          offset,
+          order: 'law_info.law_id',
+        },
+        signal,
+      ),
     );
     if (!response.success) {
       throw serializationError('e-Gov returned malformed law catalog metadata.', undefined, {
@@ -138,14 +158,21 @@ async function loadSnapshot(asof: string | undefined, signal: AbortSignal): Prom
       }
       const law = normalizeLaw(info, row.revision_info);
       const revision = normalizeRevision(row.revision_info);
+      if (amendmentLawId && revision.amendment_law_id !== amendmentLawId) {
+        throw serializationError('e-Gov returned a revision for an unexpected amendment ID.');
+      }
       const era = eras.find(({ code }) => code === info.law_num_era);
       const parsedNumber = parseLawNumber(law.law_num);
+      // Without asof, an amendment lookup can echo a superseded revision as current.
+      const current = row.current_revision_info;
+      const currentId = current?.law_revision_id;
       rows.set(info.law_id, {
         law,
         revision,
-        ...(row.current_revision_info?.law_revision_id && {
-          current_law_revision_id: row.current_revision_info.law_revision_id,
-        }),
+        ...(currentId &&
+          (!amendmentLawId || current.current_revision_status === 'CurrentEnforced') && {
+            current_law_revision_id: currentId,
+          }),
         ...(parsedNumber && { law_num_arabic: parsedNumber.arabic }),
         ...(era &&
           info.law_num_year != null && {
@@ -167,6 +194,19 @@ async function loadSnapshot(asof: string | undefined, signal: AbortSignal): Prom
     throw serializationError('e-Gov returned an incomplete law catalog.');
   }
   return { rows: Array.from(rows.values()), fetched_at: new Date().toISOString() };
+}
+
+/** Load a filtered e-Gov revision view without populating or evicting date snapshots. */
+export function amendmentSnapshot(
+  amendmentLawId: string,
+  asof: string | undefined,
+  signal: AbortSignal,
+): Promise<Snapshot> {
+  return loadSnapshot(
+    asof,
+    AbortSignal.any([signal, AbortSignal.timeout(catalogRefreshTimeoutMs)]),
+    amendmentLawId,
+  );
 }
 
 /** Load an exact-date catalog view. A cancelled caller stops waiting without affecting other callers. */
@@ -208,7 +248,7 @@ function issuerMatches(cited: string, published: string, lawNumberType: string |
   return cited === '規則' && lawNumberType === 'Rule';
 }
 
-/** Resolve an exact selector against all statuses. Exact IDs are confirmed by the caller's endpoint. */
+/** Resolve a selector across all statuses. Fold titles and aliases only after an exact miss. */
 export async function resolve(selector: string, signal: AbortSignal): Promise<Resolution> {
   signal.throwIfAborted();
   const exact = selector.trim();
@@ -239,6 +279,21 @@ export async function resolve(selector: string, signal: AbortSignal): Promise<Re
     }
     if (matchedForm) {
       hits.push({ found: true, law_id: law.law_id, law, matched_form: matchedForm });
+    }
+  }
+
+  if (!hits.length) {
+    const folded = foldLawName(exact);
+    for (const { law } of catalog.rows) {
+      const matchedForm =
+        foldLawName(law.law_title) === folded
+          ? 'law_title'
+          : law.abbreviations?.some((name) => foldLawName(name) === folded)
+            ? 'abbreviation'
+            : undefined;
+      if (matchedForm) {
+        hits.push({ found: true, law_id: law.law_id, law, matched_form: matchedForm });
+      }
     }
   }
 

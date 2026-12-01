@@ -17,7 +17,7 @@ const queryFields = {
     .trim()
     .min(1)
     .describe(
-      'Japanese body text. Across laws use space (AND), | (OR), ! (NOT), grouping, or * and ? wildcards. In one revision, join literal terms by whitespace (AND within one provision).',
+      'Japanese body text. Across laws use space (AND), | (OR), ! (NOT), or * and ? wildcards. In one revision, join literal terms by whitespace (AND within one provision).',
     ),
   law_types: z
     .array(lawTypeSchema.describe('An e-Gov law type.'))
@@ -83,7 +83,7 @@ const scopedSchema = z
 export const searchText = tool('jplaw_search_text', {
   title: 'Search Japanese Law Text',
   description:
-    'Search Japanese statutes across laws for highlighted previews grouped by law. Filter with sections and continue with next_offset and the same filters. Read exact text with jplaw_get_law or jplaw_get_provision. Supply law or law_revision_id for literal search within a paragraph and its items, or an article with no addressable paragraphs. Reopen a scoped match using its address and revision ID. Pin that revision for scoped paging and restart if revision.updated changes.',
+    'Search Japanese statutes across laws for highlighted previews grouped by law. Filter with sections and continue with next_offset and the same filters. Read exact text with jplaw_get_law or jplaw_get_provision. Supply law or law_revision_id for literal search of paragraphs, their inline tables and lists, and article captions. Reopen a scoped match with its selector as jplaw_get_law.part or, when present, its address as a jplaw_get_provision.provisions entry. Pin the returned revision for reads and paging. Restart if revision.updated changes.',
   annotations: { readOnlyHint: true, idempotentHint: true, openWorldHint: true },
   input: z.object({
     ...queryFields,

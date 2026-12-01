@@ -5,17 +5,19 @@
 import { z } from '@cyanheads/mcp-ts-core';
 import type { Element } from '@xmldom/xmldom';
 import type { LawIndex } from '@/services/law/law-index.js';
-import { elements } from '@/services/law/law-xml.js';
 import { provisionInputSchema } from '@/services/law/provision-address.js';
 
-/** A hit can be reopened with the same pinned revision and its input-ready coordinates. */
+/** A hit can be reopened by selector, with provision coordinates when available. */
 export const scopedMatchSchema = z
   .object({
     selector: z.string().describe('Canonical part selector in the pinned revision.'),
     address: provisionInputSchema
       .pick({ article: true, paragraph: true, supplement: true })
-      .describe('Pass as a provisions entry to jplaw_get_provision.'),
-    label: z.string().describe('Japanese provision address label.'),
+      .optional()
+      .describe(
+        'Pass as a provisions entry to jplaw_get_provision. Omitted for standalone paragraphs.',
+      ),
+    label: z.string().describe('Japanese provision label.'),
     excerpt: z.string().describe('Plain-text window of up to 240 Unicode code points.'),
     highlights: z
       .array(
@@ -28,7 +30,7 @@ export const scopedMatchSchema = z
       )
       .describe('Matching ranges in the excerpt, measured in Unicode code points.'),
   })
-  .describe('One addressable provision matching the literal terms.');
+  .describe('One provision matching the literal terms.');
 
 const kanjiDigits = '〇一二三四五六七八九';
 const placeUnits = ['千', '百', '十', ''];
@@ -39,8 +41,30 @@ const sentenceContainers = new Set([
   'Column',
   'ParagraphSentence',
   'ItemSentence',
+  'List',
+  'ListSentence',
+  'TableStruct',
+  'Table',
+  'TableRow',
+  'TableHeaderRow',
+  'TableColumn',
+  'Remarks',
+  'Part',
+  'Chapter',
+  'Section',
+  'Subsection',
+  'Division',
+  'Article',
 ]);
-const subitemContainer = /^Subitem[1-9]\d*(?:Sentence)?$/u;
+const numberedContainer = /^(?:Subitem[1-9]\d*|Sublist[1-3])(?:Sentence)?$/u;
+const textElements = new Set([
+  'Sentence',
+  'ArticleCaption',
+  'TableHeaderColumn',
+  'TableStructTitle',
+  'RemarksLabel',
+]);
+const inlineElements = new Set(['Line', 'Ruby', 'Sup', 'Sub', 'ArithFormula']);
 
 function paragraphNumber(number: number): string {
   const digits = String(number);
@@ -72,16 +96,38 @@ function sentenceText(node: Element): string {
 
 function provisionText(root: Element): string {
   const sentences: string[] = [];
+  const append = (value: string) => {
+    const text = value.trim();
+    if (text) sentences.push(text);
+  };
   const visit = (node: Element) => {
-    for (const child of elements(node)) {
-      const tag = child.tagName;
-      if (tag === 'Sentence') {
-        const text = sentenceText(child).trim();
-        if (text) sentences.push(text);
-      } else if (sentenceContainers.has(tag) || subitemContainer.test(tag)) {
-        visit(child);
+    if (textElements.has(node.tagName)) {
+      append(sentenceText(node));
+      return;
+    }
+    const cell = node.tagName === 'TableColumn';
+    let direct = '';
+    for (const child of node.childNodes) {
+      if (child.nodeType === 3 || child.nodeType === 4) {
+        if (cell) direct += child.nodeValue ?? '';
+        continue;
+      }
+      if (child.nodeType !== 1) continue;
+      const element = child as Element;
+      const tag = element.tagName;
+      if (cell && inlineElements.has(tag)) {
+        direct += sentenceText(element);
+      } else if (
+        textElements.has(tag) ||
+        sentenceContainers.has(tag) ||
+        numberedContainer.test(tag)
+      ) {
+        if (direct) append(direct);
+        direct = '';
+        visit(element);
       }
     }
+    if (direct) append(direct);
   };
   visit(root);
   return sentences.join('\n');
@@ -136,7 +182,13 @@ export function searchScopedProvisions(
   const terms = [...new Set(keyword.split(/\s+/u))];
   const matches: z.output<typeof scopedMatchSchema>[] = [];
   let total = 0;
-  for (const { element, selector, articleLabel, address } of index.searchableProvisions()) {
+  for (const {
+    element,
+    selector,
+    label,
+    address,
+    standaloneNumber,
+  } of index.searchableProvisions()) {
     signal.throwIfAborted();
     const source = provisionText(element);
     let first = source.length;
@@ -150,12 +202,13 @@ export function searchScopedProvisions(
     }
     if (first < 0) continue;
     if (total++ < offset || matches.length >= limit) continue;
-    const prefix = address.supplement === undefined ? '' : '附則';
-    const paragraph = 'paragraph' in address ? `第${paragraphNumber(address.paragraph)}項` : '';
+    const number = address?.paragraph ?? standaloneNumber;
+    const paragraph =
+      number && Number.isSafeInteger(number) && number > 0 ? `第${paragraphNumber(number)}項` : '';
     matches.push({
       selector,
-      address,
-      label: `${prefix}${articleLabel}${paragraph}`,
+      ...(address ? { address } : {}),
+      label: label + paragraph,
       ...excerptOf(source, terms, first),
     });
   }

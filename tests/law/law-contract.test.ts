@@ -377,6 +377,88 @@ it('defers the provision suffix and validates its address syntax when resumed', 
   expect(fetchMock).toHaveBeenCalledOnce();
 });
 
+it('normalizes ordinary item strings while preserving the submitted and deferred values', async () => {
+  const fetchMock = stubFetch(() => Response.json(wireText()));
+  const query = { law_revision_id: revision };
+  const deferred = ['1', '１'].map((item) => ({ article: '4_3_2', item }));
+  const addresses = [{ article: '4_3_2', item: 1 }, ...deferred];
+  const japanese = '第四条の三の二第一項第一号';
+  const batch = [...addresses, japanese, ...Array<string>(6).fill('第五条')];
+  const item = {
+    status: 'found',
+    selector: `${article}/Paragraph[1]/Item[1]`,
+    canonical_address: { scope: 'main', article: '4_3_2', paragraph: 1, item: 1 },
+  };
+  const result = await runToolContract(provision, {
+    ...query,
+    provisions: [...batch, ...deferred],
+  });
+  expectJsonResult(
+    result,
+    {
+      deferred,
+      provisions: [
+        ...[...addresses, japanese].map((submitted) => ({ ...item, submitted })),
+        ...Array<object>(6).fill({ status: 'deleted' }),
+      ],
+    },
+    'Processed 10 of 12 provisions. Call again with deferred and the returned law_revision_id.',
+  );
+  expect(fetchMock).toHaveBeenCalledOnce();
+  expectJsonResult(await runToolContract(provision, { ...query, provisions: deferred }), {
+    provisions: deferred.map((submitted) => ({ ...item, submitted })),
+  });
+});
+
+it('accepts safe item strings even when the selected provision has no matching item', async () => {
+  stubFetch(() => Response.json(wireText()));
+  const result = await runToolContract(provision, {
+    law_revision_id: revision,
+    provisions: [{ article: '4_3_2', paragraph: 1, item: '9007199254740991' }],
+  });
+  expectJsonResult(result, {
+    provisions: [{ status: 'not_found', canonical_address: { item: 9007199254740991 } }],
+  });
+});
+
+it.each(['9007199254740992', '9007199254740992_1', '1_9007199254740992'])(
+  'rejects an unsafe item coordinate %s before fetching',
+  async (item) => {
+    const fetchMock = stubFetch(() => {
+      throw new Error('Unexpected fetch');
+    });
+    const hint =
+      'Call jplaw_list_reference with topic provision_addresses for valid address forms.';
+    const result = await runToolContract(provision, {
+      law_revision_id: revision,
+      provisions: [{ article: '4_3_2', item }],
+    });
+    expectError(result, JsonRpcErrorCode.ValidationError, hint);
+    expect(result.structuredContent).toMatchObject({
+      error: { data: { reason: 'invalid_provision_address', recovery: { hint } } },
+    });
+    expect(fetchMock).not.toHaveBeenCalled();
+  },
+);
+
+it.each(['0', '０', '01', '-1', '+1', '1.0', '1e0', ' 1 ', '①', '1_02'])(
+  'rejects noncanonical item input %s before fetching',
+  async (item) => {
+    const fetchMock = stubFetch(() => {
+      throw new Error('Unexpected fetch');
+    });
+    const result = await runToolContract(provision, {
+      law_revision_id: revision,
+      provisions: [{ article: '4_3_2', item }],
+    });
+    expectError(result, JsonRpcErrorCode.InvalidParams, 'provisions.0.item');
+    expect(result.structuredContent).toMatchObject({
+      error: { data: { reason: 'invalid_arguments' } },
+    });
+    expect(fetchMock).not.toHaveBeenCalled();
+  },
+);
+
 it('does not issue a provision continuation when there is no pinned revision', async () => {
   const fetchMock = stubFetch(() =>
     Response.json({ code: '404004', message: 'No such revision.' }, { status: 404 }),

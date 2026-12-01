@@ -7,6 +7,7 @@ import type { z } from '@cyanheads/mcp-ts-core';
 import { JsonRpcErrorCode } from '@cyanheads/mcp-ts-core/errors';
 import { runToolContract } from '@cyanheads/mcp-ts-core/testing';
 import { afterEach, expect, it, vi } from 'vitest';
+import { getLaw } from '@/mcp-server/tools/definitions/get-law.tool.js';
 import { getProvision } from '@/mcp-server/tools/definitions/get-provision.tool.js';
 import { searchText } from '@/mcp-server/tools/definitions/search-text.tool.js';
 import {
@@ -104,7 +105,7 @@ it('pages unique operative paragraphs and reopens the returned structured addres
   });
   expect(first.structuredContent).not.toHaveProperty('upstream_total_count');
   const scope = searchText.output.parse(first.structuredContent).scoped;
-  if (!scope?.found || !scope.matches[0]) throw new Error('Expected a scoped match');
+  if (!scope?.found || !scope.matches[0]?.address) throw new Error('Expected an addressed match');
   const opened = await runToolContract(getProvision, {
     law_revision_id: scope.revision.law_revision_id,
     provisions: [scope.matches[0].address],
@@ -246,6 +247,7 @@ it('uses the article address when the article has searchable text but no address
   const result = await runToolContract(searchText, { law_revision_id: fresh, keyword: '加算' });
   expectJsonResult(result, {
     scoped: {
+      total_count: 1,
       matches: [
         {
           selector: 'LawBody[1]/MainProvision[1]/Article[1]',
@@ -258,6 +260,89 @@ it('uses the article address when the article has searchable text but no address
   const found = searchText.output.parse(result.structuredContent).scoped;
   if (!found?.found || !found.matches[0]) throw new Error('Expected a scoped match');
   expect(found.matches[0].address).toEqual({ article: '18' });
+});
+
+it('pages standalone paragraphs, captions, and inline list and table matches in source order', async () => {
+  const fresh = revisionId(actId, '20260701');
+  const root = 'LawBody[1]';
+  const main = `${root}/MainProvision[1]`;
+  const numbered = `${main}/Article[1]`;
+  const fallback = `${main}/Article[2]`;
+  const supplement = `${root}/SupplProvision[1]/Paragraph[1]`;
+  const table =
+    '<TableStruct><Table><TableRow><TableColumn>給付額の算定</TableColumn><TableColumn><Sentence>給付額の単位</Sentence></TableColumn></TableRow></Table></TableStruct>';
+  const list =
+    '<Item Num="1"><ItemSentence><Sentence>対象</Sentence></ItemSentence><List><ListSentence><Sentence>列記</Sentence></ListSentence><Sublist1><Sublist1Sentence><Sentence>分類</Sentence></Sublist1Sentence><Sublist2><Sublist2Sentence><Sentence>細分</Sentence></Sublist2Sentence><Sublist3><Sublist3Sentence><Column><Sentence>給付額の条件</Sentence></Column></Sublist3Sentence></Sublist3></Sublist2></Sublist1></List></Item>';
+  const xml =
+    `<MainProvision>${paragraph(1, sentence('給付額の原則'))}` +
+    `<Article Num="1"><ArticleCaption>（給付額の制度）</ArticleCaption><ArticleTitle>第一条</ArticleTitle>${paragraph(1, sentence('本文') + table + list)}</Article>` +
+    '<Article Num="2"><ArticleCaption>（給付額の特例）</ArticleCaption><ArticleTitle>第二条</ArticleTitle><Paragraph><ParagraphSentence><Sentence>給付額の計算</Sentence></ParagraphSentence></Paragraph></Article></MainProvision>' +
+    `<SupplProvision AmendLawNum="令和八年法律第一号">${paragraph(1, sentence('給付額の経過措置'))}</SupplProvision>` +
+    '<AppdxTable><TableStruct><Table><TableRow><TableColumn>給付額の別表</TableColumn></TableRow></Table></TableStruct></AppdxTable>';
+  stubFetch(() => Response.json(wireText(xml, fresh)));
+  const query = { law_revision_id: fresh, keyword: '給付額', limit: 2 };
+  const first = await runToolContract(searchText, query);
+  expectJsonResult(first, {
+    next_offset: 2,
+    scoped: {
+      total_count: 5,
+      matches: [
+        { selector: `${main}/Paragraph[1]`, label: '本則第一項' },
+        { selector: numbered, address: { article: '1' }, excerpt: '（給付額の制度）' },
+      ],
+    },
+  });
+  expect(first.structuredContent).not.toHaveProperty('scoped.matches.0.address');
+  const middle = await runToolContract(searchText, { ...query, offset: 2 });
+  expectJsonResult(middle, {
+    next_offset: 4,
+    scoped: {
+      total_count: 5,
+      matches: [
+        {
+          selector: `${numbered}/Paragraph[1]`,
+          address: { article: '1', paragraph: 1 },
+          excerpt: '本文\n給付額の算定\n給付額の単位\n対象\n列記\n分類\n細分\n給付額の条件',
+          highlights: [
+            { start: 3, end: 6 },
+            { start: 10, end: 13 },
+            { start: 29, end: 32 },
+          ],
+        },
+        {
+          selector: fallback,
+          address: { article: '2' },
+          excerpt: '（給付額の特例）\n給付額の計算',
+        },
+      ],
+    },
+  });
+  const last = await runToolContract(searchText, { ...query, offset: 4 });
+  expectJsonResult(last, {
+    next_offset: null,
+    scoped: { total_count: 5, matches: [{ selector: supplement, label: '附則第一項' }] },
+  });
+  expect(last.structuredContent).not.toHaveProperty('scoped.matches.0.address');
+  for (const page of [first, last]) {
+    const scope = searchText.output.parse(page.structuredContent).scoped;
+    if (!scope?.found || !scope.matches[0]) throw new Error('Expected a scoped result');
+    const reopened = await runToolContract(getLaw, {
+      law_revision_id: scope.revision.law_revision_id,
+      part: scope.matches[0].selector,
+    });
+    expectJsonResult(reopened, {
+      found: true,
+      units: [{ selector: scope.matches[0].selector, markdown: expect.stringContaining('給付額') }],
+    });
+  }
+  for (const [keyword, total_count] of [
+    ['算定 条件', 1],
+    ['制度 算定', 0],
+    ['別表', 0],
+  ] as const)
+    expectJsonResult(await runToolContract(searchText, { ...query, keyword }), {
+      scoped: { total_count },
+    });
 });
 
 it('clips by code points around the first match and highlights the excerpt itself', async () => {

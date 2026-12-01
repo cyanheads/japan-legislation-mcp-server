@@ -10,6 +10,7 @@ import { figureSchema } from '@/services/law/law-xml.js';
 import {
   parseAddress,
   provisionAddressSchema,
+  provisionChildAddressSchema,
   provisionInputSchema,
 } from '@/services/law/provision-address.js';
 
@@ -72,7 +73,7 @@ const outcomeSchema = z
               .object({
                 selector: z.string().describe('Canonical part selector for this child.'),
                 label: z.string().describe('Published label or number.'),
-                address: provisionInputSchema.describe(
+                address: provisionChildAddressSchema.describe(
                   'Coordinates to pass in provisions to read this child.',
                 ),
                 character_count: z

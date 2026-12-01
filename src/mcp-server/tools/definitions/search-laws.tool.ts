@@ -14,7 +14,12 @@ import {
   paginate,
   renderAppliedFilters,
 } from '@/services/catalog/catalog-filters.js';
-import { catalogRowSchema, snapshot } from '@/services/catalog/catalog-service.js';
+import {
+  amendmentSnapshot,
+  catalogRowSchema,
+  snapshot,
+} from '@/services/catalog/catalog-service.js';
+import { foldLawName } from '@/services/catalog/fold-law-name.js';
 import {
   categories,
   categoryCodeSchema,
@@ -25,7 +30,10 @@ import {
 import { attribution } from '@/services/egov/types.js';
 
 const filters = z.object({
-  title: z.string().optional().describe('Japanese substring of the title or an abbreviation.'),
+  title: z
+    .string()
+    .optional()
+    .describe('Substring of the Japanese title or an abbreviation. Ignores ASCII case and width.'),
   law_types: z
     .array(lawTypeSchema)
     .optional()
@@ -57,6 +65,15 @@ const filters = z.object({
   amendment_enforcement_to: optionalDate.describe(
     'Latest reported amendment enforcement date, inclusive. A date not yet fixed matches at e-Gov’s placeholder and is marked enforcement_date_placeholder.',
   ),
+  amendment_law_id: z
+    .string()
+    .trim()
+    .regex(/^[A-Za-z0-9]{15}$/u, 'Use a 15-character amending law ID with ASCII letters or digits.')
+    .toUpperCase()
+    .optional()
+    .describe(
+      'Exact 15-character e-Gov law ID of an amending Act. Select affected laws and their matched revisions. Use status all for every repeal status.',
+    ),
   status: z
     .enum(['in_force', 'all', 'Repeal', 'Expire', 'Suspend', 'LossOfEffectiveness'])
     .default('in_force')
@@ -91,7 +108,7 @@ const numeric = new Intl.Collator('ja', { numeric: true });
 export const searchLaws = tool('jplaw_search_laws', {
   title: 'Search Japanese Laws',
   description:
-    'Search national law metadata by Japanese title or abbreviation, law type, subject, promulgation, repeal status, or the amendment in a selected date view. For words in a law’s body, call jplaw_search_text. To see every amendment of one law, call jplaw_list_revisions.',
+    'Search national law metadata by Japanese title or abbreviation, law type, subject, promulgation, repeal status, or amending law ID. Use asof to select a date view. For words in a law’s body, call jplaw_search_text. To see every amendment of one law, call jplaw_list_revisions.',
   annotations: { readOnlyHint: true, idempotentHint: true, openWorldHint: true },
   input: filters.extend({
     offset: z
@@ -123,6 +140,7 @@ export const searchLaws = tool('jplaw_search_laws', {
         amendment_promulgation_to: echoedDate,
         amendment_enforcement_from: echoedDate,
         amendment_enforcement_to: echoedDate,
+        amendment_law_id: z.string().optional().describe('Applied amending law ID, in uppercase.'),
         asof: echoedDate,
       })
       .describe('Effective search filters and sort order.'),
@@ -173,14 +191,17 @@ export const searchLaws = tool('jplaw_search_laws', {
     }
 
     const title = input.title?.trim() || undefined;
+    const foldedTitle = title && foldLawName(title);
     const selectedCategories = input.categories?.map((code) => categories[code]);
     const limit = Math.min(requestedLimit, 500);
-    const { rows, fetched_at } = await snapshot(input.asof, ctx.signal);
+    const { rows, fetched_at } = input.amendment_law_id
+      ? await amendmentSnapshot(input.amendment_law_id, input.asof, ctx.signal)
+      : await snapshot(input.asof, ctx.signal);
     const matches = rows.filter(
       ({ law, revision, numberMetadata }) =>
-        (!title ||
-          law.law_title.includes(title) ||
-          law.abbreviations?.some((name) => name.includes(title))) &&
+        (!foldedTitle ||
+          foldLawName(law.law_title).includes(foldedTitle) ||
+          law.abbreviations?.some((name) => foldLawName(name).includes(foldedTitle))) &&
         (!input.law_types?.length ||
           input.law_types.some((type) =>
             type.includes(',') ? law.law_types.join(',') === type : law.law_types.includes(type),
@@ -235,7 +256,7 @@ export const searchLaws = tool('jplaw_search_laws', {
     } else if (!matches.length) {
       notices.push('Try jplaw_search_laws with status all or fewer filters.');
       if (title && !/[\p{Script=Han}\p{Script=Hiragana}\p{Script=Katakana}]/u.test(title)) {
-        notices.push('Use a Japanese title or abbreviation in jplaw_search_laws.');
+        notices.push('Check the spelling of the title or abbreviation in jplaw_search_laws.');
       } else if (title) {
         notices.push('Try jplaw_search_text for words in the body.');
       }

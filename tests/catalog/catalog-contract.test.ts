@@ -166,6 +166,13 @@ it('advertises the 500-row effective limit through the SDK input schema', () => 
   });
 });
 
+it('advertises the complete case-insensitive ASCII law ID for amendment filters', () => {
+  const schema = search.input['~standard'].jsonSchema.input({ target: 'draft-2020-12' });
+  expect(schema).toMatchObject({
+    properties: { amendment_law_id: { pattern: '^[A-Za-z0-9]{15}$' } },
+  });
+});
+
 it('renders applied filters as a labeled Markdown line with each value as a code span', async () => {
   stubFetch((url) => {
     if (url.pathname === '/api/2/laws') return catalog([first, second]);
@@ -327,6 +334,81 @@ it('rejects an empty citation batch before fetching', async () => {
   expect(fetchMock).not.toHaveBeenCalled();
 });
 
+it('prefers existing exact citations and keeps published text and address spelling', async () => {
+  stubFetch(() =>
+    catalog([
+      { ...first, revision_info: { ...first.revision_info, law_title: 'ＡＩ法' } },
+      { ...second, revision_info: { ...second.revision_info, abbrev: 'AI法, ＰＴＡ法' } },
+    ]),
+  );
+  expectSuccess(
+    await runToolContract(lookup, { citations: ['ＡＩ法', 'AI法', 'ＰＴＡ法第４条'] }),
+    {
+      results: [
+        { found: true, law: { law_id: firstId, law_title: 'ＡＩ法' }, matched_form: 'law_title' },
+        {
+          found: true,
+          law: { law_id: secondId, abbreviations: ['AI法', 'ＰＴＡ法'] },
+          matched_form: 'abbreviation',
+        },
+        {
+          found: true,
+          law: { law_id: secondId },
+          matched_form: 'abbreviation',
+          provision: '第４条',
+        },
+      ],
+    },
+  );
+});
+
+it('folds ASCII width and case for title search and exact citation fallback', async () => {
+  stubFetch(() =>
+    catalog([
+      { ...first, revision_info: { ...first.revision_info, law_title: 'ＡＩ法' } },
+      { ...second, revision_info: { ...second.revision_info, abbrev: 'AI法, ＰＴＡ法' } },
+      { ...order, revision_info: { ...order.revision_info, law_title: 'ＤＮＡ制度法' } },
+    ]),
+  );
+  for (const title of ['dna', 'ＤＮＡ', 'ＤnＡ']) {
+    expectSuccess(await runToolContract(search, { title: ` ${title} ` }), {
+      laws: [{ law: { law_id: orderId, law_title: 'ＤＮＡ制度法' } }],
+      applied_filters: { title },
+      total_count: 1,
+    });
+  }
+  expectSuccess(await runToolContract(search, { title: 'aI', status: 'all' }), {
+    laws: [{ law: { law_id: firstId } }, { law: { law_id: secondId } }],
+    total_count: 2,
+  });
+  const citations = ['ai法', 'pta法第４条', 'Ｐｔａ法', 'dna', 'dna制度法'];
+  expectSuccess(await runToolContract(lookup, { citations }), {
+    results: [
+      {
+        citation: 'ai法',
+        found: false,
+        ambiguous: true,
+        candidates: [{ law_id: firstId }, { law_id: secondId }],
+      },
+      {
+        citation: 'pta法第４条',
+        found: true,
+        law: { law_id: secondId, abbreviations: ['AI法', 'ＰＴＡ法'] },
+        matched_form: 'abbreviation',
+        provision: '第４条',
+      },
+      {
+        citation: 'Ｐｔａ法',
+        found: true,
+        law: { law_id: secondId },
+        matched_form: 'abbreviation',
+      },
+      { citation: 'dna', found: false },
+      { citation: 'dna制度法', found: true, law: { law_id: orderId }, matched_form: 'law_title' },
+    ],
+  });
+});
+
 it('defers excess citations in original order without confirming deferred IDs', async () => {
   const fetchMock = stubFetch((url) => {
     if (url.pathname === '/api/2/laws') return catalog([first, second]);
@@ -458,7 +540,7 @@ it('assembles every upstream page before filtering and sorting repeated local pa
     laws: [],
     count: 0,
     total_count: 0,
-    notice: expect.stringContaining('Use a Japanese title or abbreviation'),
+    notice: expect.stringContaining('Check the spelling of the title or abbreviation'),
   });
   expect(fetchMock).toHaveBeenCalledTimes(3);
 });
@@ -516,45 +598,236 @@ it('filters by inclusive dates and status on the requested asof view', async () 
   expect(fetchMock).toHaveBeenCalledTimes(2);
 });
 
-it('serves 500 results at and above the cap and keeps the final row reachable', async () => {
-  const rows = Array.from({ length: 501 }, (_, index) => {
-    const serial = String(index + 1);
-    const lawId = `501AC${serial.padStart(10, '0')}`;
-    return {
-      law_info: {
-        ...second.law_info,
-        law_id: lawId,
-        law_num_num: serial,
-        law_num: `令和元年法律第${serial}号`,
-      },
-      revision_info: {
-        ...revision(lawId, '20190501', '新制度法', 'CurrentEnforced'),
-        repeal_status: 'None',
-      },
-    };
-  }).reverse();
-  const fetchMock = stubFetch(() => catalog(rows));
-  const exact = await runToolContract(search, { limit: 500 });
-  const clamped = await runToolContract(search, { limit: 501 });
-  for (const result of [exact, clamped]) {
-    expectSuccess(result, { limit: 500, count: 500, total_count: 501, next_offset: 500 });
-    const { laws } = search.output.parse(result.structuredContent);
-    expect(laws).toHaveLength(500);
-    expect(laws[0]).toMatchObject({ law: { law_id: secondId } });
-    expect(laws[499]).toMatchObject({ law: { law_id: '501AC0000000500' } });
-  }
-  expect(exact.structuredContent).not.toHaveProperty('notice');
-  expect(clamped.structuredContent).toHaveProperty(
-    'notice',
-    'The requested limit was reduced to 500.',
-  );
-  expectSuccess(await runToolContract(search, { limit: 501, offset: 500 }), {
-    laws: [{ law: { law_id: '501AC0000000501' } }],
+const amendmentId = '503AC0000000037';
+const unknownAmendmentId = '599AC9876543210';
+
+it('queries the amendment collection independently and applies local repeal status, sort and paging', async () => {
+  const previous = {
+    ...second.revision_info,
+    current_revision_status: 'PreviousEnforced',
+    amendment_law_id: amendmentId,
+  };
+  const confirmed = {
+    law_revision_id: revisionId(orderId, '20290101'),
+    current_revision_status: 'CurrentEnforced',
+  };
+  const fetchMock = stubFetch((url) => {
+    expect(url.pathname).toBe('/api/2/laws');
+    expect(url.searchParams.has('asof')).toBe(false);
+    const id = url.searchParams.get('amendment_law_id');
+    if (!id) return catalog([sparse]);
+    if (id === unknownAmendmentId) return catalog([]);
+    expect(id).toBe(amendmentId);
+    expect(url.searchParams.get('order')).toBe('law_info.law_id');
+    switch (url.searchParams.get('offset')) {
+      case '0':
+        return catalog(
+          [{ ...first, revision_info: { ...first.revision_info, amendment_law_id: id } }],
+          3,
+          1,
+        );
+      case '1':
+        return catalog(
+          [{ ...second, revision_info: previous, current_revision_info: previous }],
+          3,
+          2,
+        );
+      case '2':
+        return catalog(
+          [
+            {
+              ...order,
+              revision_info: { ...order.revision_info, amendment_law_id: id },
+              current_revision_info: confirmed,
+            },
+          ],
+          3,
+        );
+      default:
+        throw new Error('Unexpected upstream offset');
+    }
+  });
+  const ordinary = await runToolContract(search, { status: 'all' });
+  expectSuccess(ordinary, { laws: [{ law: { law_id: sparseId } }], total_count: 1 });
+  const query = {
+    amendment_law_id: amendmentId.toLowerCase(),
+    sort: 'amended' as const,
+    title: '制度',
+    limit: 1,
+  };
+  expectSuccess(await runToolContract(search, query), {
+    laws: [{ law: { law_id: orderId }, current_law_revision_id: confirmed.law_revision_id }],
+    total_count: 2,
     count: 1,
-    total_count: 501,
+    next_offset: 1,
+    truncated: true,
+    applied_filters: { amendment_law_id: amendmentId },
+  });
+  const next = await runToolContract(search, { ...query, offset: 1 });
+  expectSuccess(next, {
+    laws: [
+      {
+        law: { law_id: secondId },
+        revision: { amendment_law_id: amendmentId, current_revision_status: 'PreviousEnforced' },
+      },
+    ],
+    total_count: 2,
+    count: 1,
     next_offset: null,
   });
-  expect(fetchMock).toHaveBeenCalledTimes(1);
+  expect(search.output.parse(next.structuredContent).laws[0]).not.toHaveProperty(
+    'current_law_revision_id',
+  );
+  expectSuccess(await runToolContract(search, { ...query, offset: 3 }), {
+    laws: [],
+    total_count: 2,
+    count: 0,
+    next_offset: null,
+    notice: expect.stringContaining('offset 0'),
+  });
+  expectSuccess(
+    await runToolContract(search, { amendment_law_id: amendmentId, status: 'Repeal' }),
+    {
+      laws: [{ law: { law_id: firstId, repeal_status: 'Repeal' } }],
+      total_count: 1,
+    },
+  );
+  expectSuccess(await runToolContract(search, { amendment_law_id: unknownAmendmentId }), {
+    laws: [],
+    total_count: 0,
+    next_offset: null,
+  });
+  const calls = fetchMock.mock.calls.length;
+  expect(await runToolContract(search, { status: 'all' })).toEqual(ordinary);
+  expect(fetchMock).toHaveBeenCalledTimes(calls);
+});
+
+it('forwards a historical or future asof and preserves the selected staged amendment', async () => {
+  const staged = {
+    ...second.revision_info,
+    ...revision(secondId, '20300101', '新制度法', 'UnEnforced'),
+    amendment_law_id: amendmentId,
+    amendment_enforcement_date: '2030-01-01',
+    amendment_scheduled_enforcement_date: '2030-01-01',
+  };
+  const fetchMock = stubFetch((url) => {
+    expect(url.searchParams.get('amendment_law_id')).toBe(amendmentId);
+    if (url.searchParams.get('asof') === '2017-04-01') return catalog([]);
+    expect(url.searchParams.get('asof')).toBe('2030-01-01');
+    return catalog([{ ...second, revision_info: staged, current_revision_info: staged }]);
+  });
+  expectSuccess(
+    await runToolContract(search, { amendment_law_id: amendmentId, asof: '2017-04-01' }),
+    { laws: [], total_count: 0 },
+  );
+  const future = await runToolContract(search, {
+    amendment_law_id: amendmentId,
+    asof: '2030-01-01',
+    amendment_enforcement_to: '2030-01-01',
+  });
+  expectSuccess(future, {
+    laws: [
+      { revision: { current_revision_status: 'UnEnforced', enforcement_date_placeholder: true } },
+    ],
+    total_count: 1,
+    applied_filters: { asof: '2030-01-01' },
+  });
+  expect(search.output.parse(future.structuredContent).laws[0]).not.toHaveProperty(
+    'current_law_revision_id',
+  );
+  for (const invalidId of ['503AC', 'ß1234567890123']) {
+    expectError(
+      await runToolContract(search, { amendment_law_id: invalidId }),
+      JsonRpcErrorCode.InvalidParams,
+      'amendment_law_id',
+    );
+  }
+  expectRecovery(
+    await runToolContract(search, { amendment_law_id: amendmentId, asof: '2017-03-31' }),
+    JsonRpcErrorCode.ValidationError,
+    'asof_before_coverage',
+    'Call jplaw_list_reference with topic coverage for the earliest supported date.',
+  );
+  expect(fetchMock).toHaveBeenCalledTimes(2);
+});
+
+it.each([undefined, amendmentId])(
+  'serves 500 results at and above the cap and keeps the final row reachable (amendment %s)',
+  async (id) => {
+    const rows = Array.from({ length: 501 }, (_, index) => {
+      const serial = String(index + 1);
+      const lawId = `501AC${serial.padStart(10, '0')}`;
+      return {
+        law_info: {
+          ...second.law_info,
+          law_id: lawId,
+          law_num_num: serial,
+          law_num: `令和元年法律第${serial}号`,
+        },
+        revision_info: {
+          ...revision(lawId, '20190501', '新制度法', 'CurrentEnforced'),
+          repeal_status: 'None',
+          amendment_law_id: id,
+        },
+      };
+    }).reverse();
+    const fetchMock = stubFetch((url) => {
+      expect(url.searchParams.get('amendment_law_id')).toBe(id ?? null);
+      return catalog(rows);
+    });
+    const filter = id ? { amendment_law_id: id } : {};
+    const exact = await runToolContract(search, { ...filter, limit: 500 });
+    const clamped = await runToolContract(search, { ...filter, limit: 501 });
+    for (const result of [exact, clamped]) {
+      expectSuccess(result, { limit: 500, count: 500, total_count: 501, next_offset: 500 });
+      const { laws } = search.output.parse(result.structuredContent);
+      expect(laws).toHaveLength(500);
+      expect(laws[0]).toMatchObject({ law: { law_id: secondId } });
+      expect(laws[499]).toMatchObject({ law: { law_id: '501AC0000000500' } });
+    }
+    expect(exact.structuredContent).not.toHaveProperty('notice');
+    expect(clamped.structuredContent).toHaveProperty(
+      'notice',
+      'The requested limit was reduced to 500.',
+    );
+    expectSuccess(await runToolContract(search, { ...filter, limit: 501, offset: 500 }), {
+      laws: [{ law: { law_id: '501AC0000000501' } }],
+      count: 1,
+      total_count: 501,
+      next_offset: null,
+    });
+    expect(fetchMock).toHaveBeenCalledTimes(id ? 3 : 1);
+  },
+);
+
+it('rejects amendment pages whose rows belong to another amendment', async () => {
+  stubFetch((url) =>
+    url.searchParams.get('offset') === '0'
+      ? catalog(
+          [
+            {
+              ...second,
+              revision_info: { ...second.revision_info, amendment_law_id: amendmentId },
+            },
+          ],
+          2,
+          1,
+        )
+      : catalog(
+          [
+            {
+              ...order,
+              revision_info: { ...order.revision_info, amendment_law_id: unknownAmendmentId },
+            },
+          ],
+          2,
+        ),
+  );
+  expectError(
+    await runToolContract(search, { amendment_law_id: amendmentId }),
+    JsonRpcErrorCode.SerializationError,
+    'unexpected amendment ID',
+  );
 });
 
 it.each([
@@ -775,6 +1048,7 @@ it('renders upstream query rejection and recovery for every catalog tool', async
   );
   const results = [
     await runToolContract(search, {}),
+    await runToolContract(search, { amendment_law_id: amendmentId }),
     await runToolContract(lookup, { citations: ['新制度法'] }),
     await runToolContract(history, { law: secondId }),
   ];
@@ -788,5 +1062,5 @@ it('renders upstream query rejection and recovery for every catalog tool', async
     expect(responseText(result)).toContain('400001');
     expect(responseText(result)).not.toContain('非公開の上流メッセージ');
   }
-  expect(fetchMock).toHaveBeenCalledTimes(3);
+  expect(fetchMock).toHaveBeenCalledTimes(4);
 });
