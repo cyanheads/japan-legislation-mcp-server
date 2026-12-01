@@ -2,6 +2,10 @@
 
 All notable changes to this project. Each entry links to its full per-version file in [changelog/](changelog/).
 
+## [0.3.0](changelog/0.3.x/0.3.0.md) — 2026-12-01 · ⚠️ Breaking
+
+Find laws changed by an amending Act and reopen more scoped search matches.
+
 ## [0.2.0](changelog/0.2.x/0.2.0.md) — 2026-11-30 · ⚠️ Breaking
 
 Find passages within a pinned Japanese law revision and browse its headings before reading.
