@@ -2,13 +2,15 @@
  * @fileoverview Lossless XML reading and rendering for e-Gov law text.
  * @module services/law/law-xml
  */
+import { Buffer } from 'node:buffer';
 import { z } from '@cyanheads/mcp-ts-core';
-import { JsonRpcErrorCode, McpError } from '@cyanheads/mcp-ts-core/errors';
+import { serializationError } from '@cyanheads/mcp-ts-core/errors';
 import { DOMParser, type Element, type Node, onWarningStopParsing } from '@xmldom/xmldom';
 
 const apiUrl = 'https://laws.e-gov.go.jp/api/2/';
 const textDecoder = new TextDecoder('utf-8', { fatal: true });
 const inline = new Set(['Ruby', 'Rt', 'Sup', 'Sub', 'Line', 'QuoteStruct']);
+const invalidLawXmlMessage = 'e-Gov returned invalid law XML or inconsistent law metadata.';
 
 /** Upstream figure file and pinned public URL. */
 export const figureSchema = z
@@ -48,33 +50,74 @@ function isElement(node: Node): node is Element {
   return node.nodeType === 1;
 }
 
+function isValidBase64(encoded: string): boolean {
+  let nonWhitespace = 0;
+  let padding = 0;
+  for (let i = 0; i < encoded.length; i++) {
+    const code = encoded.charCodeAt(i);
+    if (code === 0x20 || code === 0x09 || code === 0x0a || code === 0x0c || code === 0x0d) {
+      continue;
+    }
+    if (code === 0x3d) {
+      padding++;
+      if (padding > 2) return false;
+      nonWhitespace++;
+      continue;
+    }
+    if (
+      (code >= 0x41 && code <= 0x5a) ||
+      (code >= 0x61 && code <= 0x7a) ||
+      (code >= 0x30 && code <= 0x39) ||
+      code === 0x2b ||
+      code === 0x2f
+    ) {
+      if (padding > 0) return false;
+      nonWhitespace++;
+      continue;
+    }
+    return false;
+  }
+  return nonWhitespace > 0 && (nonWhitespace & 3) === 0;
+}
+
 /** Decode strict UTF-8 and validate the XML document's identity before indexing. */
 export function parseLawXml(encoded: string, lawId: string, lawNum?: string): Element {
+  if (!isValidBase64(encoded)) {
+    throw serializationError(invalidLawXmlMessage);
+  }
+  const bytes = Buffer.from(encoded, 'base64');
+  let xml: string;
   try {
-    const xml = textDecoder.decode(Uint8Array.fromBase64(encoded));
-    if (/<!DOCTYPE\b/u.test(xml)) throw new Error('DTD in law XML');
-    const document = new DOMParser({
+    xml = textDecoder.decode(bytes);
+  } catch (cause) {
+    throw serializationError(invalidLawXmlMessage, undefined, { cause });
+  }
+  if (/<!DOCTYPE\b/u.test(xml)) {
+    throw serializationError(invalidLawXmlMessage);
+  }
+  let document: ReturnType<DOMParser['parseFromString']>;
+  try {
+    document = new DOMParser({
       onError: onWarningStopParsing,
       normalizeLineEndings: (source) => source.replace(/\r\n?/gu, '\n'),
     }).parseFromString(xml, 'application/xml');
-    const root = document.documentElement;
-    if (root?.tagName !== 'Law' || document.doctype) throw new Error('Expected a Law root');
-    const children = elements(root);
-    const body = children.filter((child) => child.tagName === 'LawBody');
-    const number = children.find((child) => child.tagName === 'LawNum')?.textContent;
-    if (root.hasAttribute('LawId') && root.getAttribute('LawId') !== lawId) {
-      throw new Error('Law ID mismatch');
-    }
-    if (body.length !== 1 || !body[0] || !number || (lawNum && number.trim() !== lawNum.trim())) {
-      throw new Error('Law body or law number mismatch');
-    }
-    return body[0];
-  } catch {
-    throw new McpError(
-      JsonRpcErrorCode.SerializationError,
-      'e-Gov returned invalid law XML or inconsistent law metadata.',
-    );
+  } catch (cause) {
+    throw serializationError(invalidLawXmlMessage, undefined, { cause });
   }
+  const root = document.documentElement;
+  if (root?.tagName !== 'Law' || document.doctype) {
+    throw serializationError(invalidLawXmlMessage);
+  }
+  const children = elements(root);
+  const body = children.filter((child) => child.tagName === 'LawBody');
+  const number = children.find((child) => child.tagName === 'LawNum')?.textContent;
+  if (root.hasAttribute('LawId') && root.getAttribute('LawId') !== lawId) {
+    throw serializationError(invalidLawXmlMessage);
+  }
+  if (body.length !== 1 || !body[0] || !number || (lawNum && number.trim() !== lawNum.trim())) {
+    throw serializationError(invalidLawXmlMessage);
+  }
+  return body[0];
 }
 
 function escapeHtml(text: string): string {
@@ -122,10 +165,6 @@ export function renderXml(
     const tableTag = tableTags.get(kind);
     const inHtml = !plain && (html || tableTag !== undefined);
     const escapeText = plain ? (str: string) => str : inHtml ? escapeHtml : escapeMarkdown;
-    if (kind === 'ParagraphNum' && node.textContent === '') {
-      const parent = node.parentNode;
-      if (parent && isElement(parent)) return escapeText(parent.getAttribute('Num') ?? '');
-    }
     if (kind === 'Fig') {
       const src = node.getAttribute('src');
       if (!src) return '';

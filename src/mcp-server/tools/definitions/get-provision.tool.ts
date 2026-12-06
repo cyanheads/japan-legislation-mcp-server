@@ -4,8 +4,12 @@
  */
 import { tool, z } from '@cyanheads/mcp-ts-core';
 import { JsonRpcErrorCode } from '@cyanheads/mcp-ts-core/errors';
-import { lawIdentitySchema, revisionRefSchema } from '@/services/egov/types.js';
-import { document, versionFields } from '@/services/law/law-service.js';
+import {
+  lawIdentitySchema,
+  revisionRefSchema,
+  upcomingRevisionSchema,
+} from '@/services/egov/types.js';
+import { document, upcomingRevisions, versionFields } from '@/services/law/law-service.js';
 import { figureSchema } from '@/services/law/law-xml.js';
 import {
   parseAddress,
@@ -110,6 +114,12 @@ export const getProvision = tool('jplaw_get_provision', {
     found: z.boolean().describe('Whether the law revision was resolved.'),
     law: lawIdentitySchema.optional().describe('Identity of the selected law.'),
     revision: revisionRefSchema.optional().describe('Pinned text revision.'),
+    upcoming_revisions: z
+      .array(upcomingRevisionSchema)
+      .optional()
+      .describe(
+        'Law-level not-yet-enforced revisions ordered after the served revision, earliest first. Presence does not imply any specific provision changes; placeholder dates are not fixed schedules. Omitted when none exist or revision history is unavailable.',
+      ),
     asof: z.string().optional().describe('Requested as-of date.'),
     provisions: z
       .array(outcomeSchema)
@@ -226,6 +236,7 @@ export const getProvision = tool('jplaw_get_provision', {
         figures,
       };
     });
+    const upcoming = await upcomingRevisions(law.law_id, revision.law_revision_id, ctx.signal);
     const deferred = input.provisions.slice(batchSize);
     if (deferred.length) {
       ctx.enrich.notice(
@@ -236,6 +247,7 @@ export const getProvision = tool('jplaw_get_provision', {
       found: true,
       law,
       revision,
+      ...(upcoming ? { upcoming_revisions: upcoming } : {}),
       asof,
       provisions,
       ...(deferred.length && { deferred }),

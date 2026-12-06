@@ -4,9 +4,13 @@
  */
 import { tool, z } from '@cyanheads/mcp-ts-core';
 import { JsonRpcErrorCode } from '@cyanheads/mcp-ts-core/errors';
-import { lawIdentitySchema, revisionRefSchema } from '@/services/egov/types.js';
+import {
+  lawIdentitySchema,
+  revisionRefSchema,
+  upcomingRevisionSchema,
+} from '@/services/egov/types.js';
 import { canonicalSelector, outlineEntrySchema } from '@/services/law/law-index.js';
-import { document, versionFields } from '@/services/law/law-service.js';
+import { document, upcomingRevisions, versionFields } from '@/services/law/law-service.js';
 import { downloadFormats, figureSchema } from '@/services/law/law-xml.js';
 
 /** Browse the available parts of one revision and read text in document order. */
@@ -22,7 +26,7 @@ export const getLaw = tool('jplaw_get_law', {
       .trim()
       .optional()
       .describe(
-        'Japanese part label (such as 本則, 制定文, 目次, or 別表第1), structure path, or canonical selector from this revision. Use 全部 for the whole law.',
+        'Japanese part label (such as 本則, 制定文, 目次, or 別表第1), structure path, amending law number (such as 令和八年法律第四十五号), or canonical selector from this revision. Use 全部 for the whole law.',
       ),
     view: z
       .enum(['outline', 'text'])
@@ -59,6 +63,12 @@ export const getLaw = tool('jplaw_get_law', {
     revision: revisionRefSchema
       .optional()
       .describe('Pinned text revision and its observed update timestamp.'),
+    upcoming_revisions: z
+      .array(upcomingRevisionSchema)
+      .optional()
+      .describe(
+        'Law-level not-yet-enforced revisions ordered after the served revision, earliest first. Presence does not imply any specific provision changes; placeholder dates are not fixed schedules. Omitted when none exist or revision history is unavailable.',
+      ),
     selection: z
       .object({
         asof: z.string().optional().describe('Requested as-of date.'),
@@ -209,6 +219,8 @@ export const getLaw = tool('jplaw_get_law', {
       };
     }
     const selector = match?.node.entry.selector;
+    const upcoming = await upcomingRevisions(law.law_id, revision.law_revision_id, ctx.signal);
+    const resolvedBase = upcoming ? { ...base, upcoming_revisions: upcoming } : base;
     if (!match || view === 'outline') {
       const entries = index
         .outline()
@@ -221,7 +233,7 @@ export const getLaw = tool('jplaw_get_law', {
       const outline = entries.slice(offset, offset + limit);
       return {
         found: true,
-        ...base,
+        ...resolvedBase,
         selection: selector ? { ...selection, selector } : selection,
         view: 'outline' as const,
         outline,
@@ -231,7 +243,7 @@ export const getLaw = tool('jplaw_get_law', {
     const { units, total } = index.textUnits(match.node, include_amendment_suppl, offset, limit);
     return {
       found: true,
-      ...base,
+      ...resolvedBase,
       selection: {
         ...selection,
         selector,

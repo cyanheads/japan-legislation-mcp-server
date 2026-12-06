@@ -133,6 +133,46 @@ export type LawIdentity = z.infer<typeof lawIdentitySchema>;
 /** Normalized revision metadata. */
 export type RevisionRef = z.infer<typeof revisionRefSchema>;
 
+/** Summary of a not-yet-enforced law revision ordered after the served revision. */
+export const upcomingRevisionSchema = z
+  .object({
+    law_revision_id: revisionIdSchema.describe(
+      'Exact revision ID for reading this future version.',
+    ),
+    amendment_law_num: z
+      .string()
+      .optional()
+      .describe('Published amending law number, when present.'),
+    amendment_law_title: z
+      .string()
+      .optional()
+      .describe('Published amending law title, when present.'),
+    amendment_enforcement_date: z
+      .string()
+      .optional()
+      .describe(
+        'Reported enforcement date. Provisional when enforcement_date_placeholder is true.',
+      ),
+    amendment_scheduled_enforcement_date: z
+      .string()
+      .optional()
+      .describe(
+        'e-Gov’s placeholder enforcement date (擬似的な施行期日), not a fixed schedule. Set while the date is not yet fixed, such as 政令で定める日.',
+      ),
+    enforcement_date_placeholder: z
+      .literal(true)
+      .optional()
+      .describe(
+        'True when the enforcement date is e-Gov’s placeholder for an unfixed date rather than a fixed schedule. Omitted otherwise.',
+      ),
+  })
+  .describe(
+    'One law-level not-yet-enforced revision after the served revision; does not imply any specific provision changes.',
+  );
+
+/** Normalized summary of a later not-yet-enforced revision. */
+export type UpcomingRevision = z.infer<typeof upcomingRevisionSchema>;
+
 /** Combine a law's stable fields with its selected revision fields. */
 export function normalizeLaw(
   law: z.infer<typeof rawLawInfoSchema>,

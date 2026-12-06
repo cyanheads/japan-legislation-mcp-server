@@ -4,12 +4,14 @@
  */
 import { Buffer } from 'node:buffer';
 import { z } from '@cyanheads/mcp-ts-core';
-import { JsonRpcErrorCode } from '@cyanheads/mcp-ts-core/errors';
+import { JsonRpcErrorCode, McpError, serviceUnavailable } from '@cyanheads/mcp-ts-core/errors';
 import { runToolContract } from '@cyanheads/mcp-ts-core/testing';
 import { afterEach, beforeEach, expect, it, vi } from 'vitest';
 import type { getLaw } from '@/mcp-server/tools/definitions/get-law.tool.js';
 import type { getProvision } from '@/mcp-server/tools/definitions/get-provision.tool.js';
+import { EgovError } from '@/services/egov/egov-client.js';
 import type { rawRevisionSchema } from '@/services/egov/types.js';
+import { parseLawXml } from '@/services/law/law-xml.js';
 import {
   expectError,
   expectJsonResult,
@@ -30,8 +32,12 @@ const updated = '2026-11-05T12:00:00+09:00';
 const current = wireLaw(lawId, 'Act', '新制度法');
 
 it('accepts blank optional version and part fields from form clients', async () => {
+  const seen: URL[] = [];
   stubFetch((url) => {
-    expectTextRequest(url, url.pathname.endsWith(revision) ? revision : lawId);
+    seen.push(url);
+    if (url.pathname === `/api/2/law_revisions/${lawId}`) {
+      return Response.json(wireHistory());
+    }
     return Response.json(wireText());
   });
   expectJsonResult(
@@ -51,6 +57,10 @@ it('accepts blank optional version and part fields from form clients', async () 
     }),
     { found: true, provisions: [{ status: 'found' }] },
   );
+  const textCalls = seen.filter((url) => url.pathname.startsWith('/api/2/law_data/'));
+  expect(textCalls).toHaveLength(2);
+  expectTextRequest(textCalls[0]!, lawId);
+  expectTextRequest(textCalls[1]!, revision);
 });
 
 function simpleArticle(num: number, title: string, sentence: string) {
@@ -76,6 +86,10 @@ const lawBody = `
 <AppdxTable Num="1"><AppdxTableTitle>別表第一</AppdxTableTitle><TableStruct><TableStructTitle>表題</TableStructTitle><Table><TableHeaderRow><TableHeaderColumn>項目</TableHeaderColumn></TableHeaderRow><TableRow><TableColumn rowspan="2">甲 &amp; 乙</TableColumn><TableColumn><FigStruct><Fig src="./図版/図 1&amp;2.png"/></FigStruct></TableColumn></TableRow><TableRow><TableColumn>次行</TableColumn></TableRow></Table></TableStruct></AppdxTable>
 `;
 
+function wireHistory(revisions: readonly Record<string, unknown>[] = [current.revision_info]) {
+  return { law_info: current.law_info, revisions };
+}
+
 function wireText(body = lawBody, metadata: Partial<z.input<typeof rawRevisionSchema>> = {}) {
   return {
     law_info: current.law_info,
@@ -97,12 +111,15 @@ function expectTextRequest(url: URL, identifier: string, date?: string) {
   });
 }
 
-it('renders fallback paragraph labels as text inside appendix tables', async () => {
+it('escapes published paragraph labels inside appendix tables and omits empty ParagraphNum', async () => {
   const body =
-    '<LawTitle>新制度法</LawTitle><MainProvision/><AppdxTable Num="1"><AppdxTableTitle>別表第一</AppdxTableTitle><TableStruct><Table><TableRow><TableColumn><Paragraph Num="A&amp;B"><ParagraphNum/></Paragraph></TableColumn></TableRow></Table></TableStruct></AppdxTable>';
-  stubFetch(() => Response.json(wireText(body)));
+    '<LawTitle>新制度法</LawTitle><MainProvision/><AppdxTable Num="1"><AppdxTableTitle>別表第一</AppdxTableTitle><TableStruct><Table><TableRow><TableColumn><Paragraph Num="1"><ParagraphNum>A&amp;B</ParagraphNum></Paragraph></TableColumn><TableColumn><Paragraph Num="1"><ParagraphNum/><ParagraphSentence><Sentence>本文</Sentence></ParagraphSentence></Paragraph></TableColumn></TableRow></Table></TableStruct></AppdxTable>';
+  stubFetch((url) => {
+    if (url.pathname === `/api/2/law_revisions/${lawId}`) return Response.json(wireHistory());
+    return Response.json(wireText(body));
+  });
   expectJsonResult(await runToolContract(law, { law: lawId, part: '別表第一' }), {
-    units: [{ markdown: expect.stringContaining('<td>A&amp;B</td>') }],
+    units: [{ markdown: expect.stringContaining('<td>A&amp;B</td><td>本文</td>') }],
   });
 });
 
@@ -117,11 +134,17 @@ beforeEach(async () => {
   ]);
 });
 
-afterEach(() => vi.unstubAllGlobals());
+afterEach(() => {
+  vi.restoreAllMocks();
+  vi.unstubAllGlobals();
+  vi.useRealTimers();
+});
 
 it('reads ten operative addresses in caller order and bypasses the catalog by ID', async () => {
+  const seen: URL[] = [];
   const fetchMock = stubFetch((url) => {
-    expectTextRequest(url, lawId);
+    seen.push(url);
+    if (url.pathname === `/api/2/law_revisions/${lawId}`) return Response.json(wireHistory());
     return Response.json(wireText());
   });
   const item = '第四条の三の二第一項第一号';
@@ -152,7 +175,7 @@ it('reads ten operative addresses in caller order and bypasses the catalog by ID
   const outcomes = [
     itemResult,
     itemResult,
-    { status: 'found', markdown: expect.stringContaining('1\n\n前 漢字（かんじ） 後。') },
+    { status: 'found', markdown: expect.stringMatching(/^前 漢字（かんじ） 後。/u) },
     deletion,
     deletion,
     deletion,
@@ -166,12 +189,16 @@ it('reads ten operative addresses in caller order and bypasses the catalog by ID
     revision: { law_revision_id: revision, updated },
     provisions: outcomes.map((outcome, index) => ({ submitted: provisions[index], ...outcome })),
   });
-  expect(fetchMock).toHaveBeenCalledTimes(1);
+  expect(fetchMock).toHaveBeenCalledTimes(2);
+  expectTextRequest(seen[0]!, lawId);
+  expect(seen[1]!.pathname).toBe(`/api/2/law_revisions/${lawId}`);
 });
 
 it('uses document occurrences for original and amendment supplements', async () => {
+  const seen: URL[] = [];
   stubFetch((url) => {
-    expectTextRequest(url, revision);
+    seen.push(url);
+    if (url.pathname === `/api/2/law_revisions/${lawId}`) return Response.json(wireHistory());
     return Response.json(wireText());
   });
   expectJsonResult(
@@ -221,6 +248,9 @@ it('uses document occurrences for original and amendment supplements', async () 
     }),
     { units: [{ markdown: expect.stringContaining('改正附則。') }] },
   );
+  const textCalls = seen.filter((url) => url.pathname.startsWith('/api/2/law_data/'));
+  expect(textCalls).toHaveLength(4);
+  for (const url of textCalls) expectTextRequest(url, revision);
 });
 
 it('keeps article and paragraph reads distinct when an article has multiple paragraphs', async () => {
@@ -228,7 +258,11 @@ it('keeps article and paragraph reads distinct when an article has multiple para
 <Paragraph Num="1"><ParagraphNum/><ParagraphSentence><Sentence>第一項本文。</Sentence></ParagraphSentence></Paragraph>
 <Paragraph Num="2"><ParagraphNum>２</ParagraphNum><ParagraphSentence><Sentence>第二項本文。</Sentence></ParagraphSentence></Paragraph>
 </Article></MainProvision>`;
-  stubFetch(() => Response.json(wireText(body)));
+  stubFetch((url) =>
+    url.pathname === `/api/2/law_revisions/${lawId}`
+      ? Response.json(wireHistory())
+      : Response.json(wireText(body)),
+  );
   const full = await runToolContract(provision, {
     law_revision_id: revision,
     provisions: ['第一条', '第一条第二項'],
@@ -251,7 +285,11 @@ it('infers a sole first paragraph only when an item is requested', async () => {
 <Paragraph Num="2"><ParagraphNum>２</ParagraphNum><Item Num="1"><ItemTitle>一</ItemTitle></Item></Paragraph>
 </Article><Article Num="5:7"`,
   );
-  stubFetch(() => Response.json(wireText(body)));
+  stubFetch((url) =>
+    url.pathname === `/api/2/law_revisions/${lawId}`
+      ? Response.json(wireHistory())
+      : Response.json(wireText(body)),
+  );
   const item = {
     status: 'found',
     selector: `${article}/Paragraph[1]/Item[1]`,
@@ -292,7 +330,11 @@ it('returns complete text when duplicate branch numbers would reopen a different
     )
     .join('');
   const body = lawBody.replace('<AmendProvision>', `${repeated}<AmendProvision>`);
-  stubFetch(() => Response.json(wireText(body)));
+  stubFetch((url) =>
+    url.pathname === `/api/2/law_revisions/${lawId}`
+      ? Response.json(wireHistory())
+      : Response.json(wireText(body)),
+  );
   const result = await runToolContract(provision, {
     law: lawId,
     provisions: ['第四条の三の二第一項'],
@@ -309,7 +351,11 @@ it('round-trips branch items in a large outline by address and by selector', asy
     '<AmendProvision>',
     `<Item Num="1_2_3"><ItemTitle>一の二の三</ItemTitle><ItemSentence><Sentence>${large}</Sentence></ItemSentence></Item><AmendProvision>`,
   );
-  stubFetch(() => Response.json(wireText(body)));
+  stubFetch((url) =>
+    url.pathname === `/api/2/law_revisions/${lawId}`
+      ? Response.json(wireHistory())
+      : Response.json(wireText(body)),
+  );
   const query = { law_revision_id: revision };
   const paragraph = `${article}/Paragraph[1]`;
   const address = { article: '4_3_2', paragraph: 1, item: '1_2_3' };
@@ -353,8 +399,10 @@ it('round-trips branch items in a large outline by address and by selector', asy
 });
 
 it('defers the provision suffix and validates its address syntax when resumed', async () => {
+  const seen: URL[] = [];
   const fetchMock = stubFetch((url) => {
-    expectTextRequest(url, revision);
+    seen.push(url);
+    if (url.pathname === `/api/2/law_revisions/${lawId}`) return Response.json(wireHistory());
     return Response.json(wireText());
   });
   const query = { law_revision_id: revision };
@@ -374,11 +422,18 @@ it('defers the provision suffix and validates its address syntax when resumed', 
   expect(resumed.structuredContent).toMatchObject({
     error: { data: { reason: 'invalid_provision_address' } },
   });
-  expect(fetchMock).toHaveBeenCalledOnce();
+  expect(fetchMock).toHaveBeenCalledTimes(2);
+  expectTextRequest(seen[0]!, revision);
+  expect(seen[1]!.pathname).toBe(`/api/2/law_revisions/${lawId}`);
 });
 
 it('normalizes ordinary item strings while preserving the submitted and deferred values', async () => {
-  const fetchMock = stubFetch(() => Response.json(wireText()));
+  const seen: URL[] = [];
+  const fetchMock = stubFetch((url) => {
+    seen.push(url);
+    if (url.pathname === `/api/2/law_revisions/${lawId}`) return Response.json(wireHistory());
+    return Response.json(wireText());
+  });
   const query = { law_revision_id: revision };
   const deferred = ['1', '１'].map((item) => ({ article: '4_3_2', item }));
   const addresses = [{ article: '4_3_2', item: 1 }, ...deferred];
@@ -404,14 +459,22 @@ it('normalizes ordinary item strings while preserving the submitted and deferred
     },
     'Processed 10 of 12 provisions. Call again with deferred and the returned law_revision_id.',
   );
-  expect(fetchMock).toHaveBeenCalledOnce();
+  expect(fetchMock).toHaveBeenCalledTimes(2);
+  expect(seen.map((url) => url.pathname)).toEqual([
+    `/api/2/law_data/${revision}`,
+    `/api/2/law_revisions/${lawId}`,
+  ]);
   expectJsonResult(await runToolContract(provision, { ...query, provisions: deferred }), {
     provisions: deferred.map((submitted) => ({ ...item, submitted })),
   });
 });
 
 it('accepts safe item strings even when the selected provision has no matching item', async () => {
-  stubFetch(() => Response.json(wireText()));
+  stubFetch((url) =>
+    url.pathname === `/api/2/law_revisions/${lawId}`
+      ? Response.json(wireHistory())
+      : Response.json(wireText()),
+  );
   const result = await runToolContract(provision, {
     law_revision_id: revision,
     provisions: [{ article: '4_3_2', paragraph: 1, item: '9007199254740991' }],
@@ -482,8 +545,10 @@ it('does not issue a provision continuation when there is no pinned revision', a
 });
 
 it('offers actual body selectors, unmatched TOC entries, and separately reachable appendix text', async () => {
+  const seen: URL[] = [];
   stubFetch((url) => {
-    expectTextRequest(url, revision);
+    seen.push(url);
+    if (url.pathname === `/api/2/law_revisions/${lawId}`) return Response.json(wireHistory());
     return Response.json({
       ...wireText(),
       attached_files_info: {
@@ -545,17 +610,23 @@ it('offers actual body selectors, unmatched TOC entries, and separately reachabl
     found: false,
     guidance: expect.stringContaining('canonical selector'),
   });
+  const textCalls = seen.filter((url) => url.pathname.startsWith('/api/2/law_data/'));
+  expect(textCalls).toHaveLength(5);
+  for (const url of textCalls) expectTextRequest(url, revision);
 });
 
 it('selects consolidated text by date and returns its superseded title and stage', async () => {
   const date = '2017-04-01';
   const historical = revisionId(lawId, '20170101');
+  const seen: URL[] = [];
   const fetchMock = stubFetch((url) => {
+    seen.push(url);
     if (url.pathname === '/api/2/laws') {
-      expect(url.searchParams.has('asof')).toBe(false);
       return Response.json({ count: 1, total_count: 1, laws: [current] });
     }
-    expectTextRequest(url, lawId, date);
+    if (url.pathname === `/api/2/law_revisions/${lawId}`) {
+      return Response.json(wireHistory());
+    }
     return Response.json(
       wireText(lawBody.replace('新制度法', '旧制度法'), {
         law_revision_id: historical,
@@ -577,7 +648,11 @@ it('selects consolidated text by date and returns its superseded title and stage
     }),
     { found: false, guidance: expect.stringContaining('jplaw_search_laws') },
   );
-  expect(fetchMock).toHaveBeenCalledTimes(2);
+  expect(fetchMock).toHaveBeenCalledTimes(3);
+  expect(seen[0]!.pathname).toBe('/api/2/laws');
+  expect(seen[0]!.searchParams.has('asof')).toBe(false);
+  expectTextRequest(seen[1]!, lawId, date);
+  expect(seen[2]!.pathname).toBe(`/api/2/law_revisions/${lawId}`);
 });
 
 it('fills scheduled revision metadata from the matching history row only', async () => {
@@ -586,9 +661,10 @@ it('fills scheduled revision metadata from the matching history row only', async
     law_revision_id: scheduled,
     current_revision_status: 'UnEnforced',
   });
+  const seen: URL[] = [];
   const fetchMock = stubFetch((url) => {
+    seen.push(url);
     if (url.pathname === `/api/2/law_revisions/${lawId}`) {
-      expect(url.search).toBe('?response_format=json');
       return Response.json({
         law_info: current.law_info,
         revisions: [
@@ -608,7 +684,6 @@ it('fills scheduled revision metadata from the matching history row only', async
         ],
       });
     }
-    expectTextRequest(url, scheduled);
     return Response.json(future);
   });
   const result = await runToolContract(provision, {
@@ -625,12 +700,21 @@ it('fills scheduled revision metadata from the matching history row only', async
       amendment_enforcement_comment: '施行日は政令で定める。',
       enforcement_date_placeholder: true,
     },
+    upcoming_revisions: [
+      {
+        law_revision_id: revisionId(lawId, '20340101'),
+        amendment_enforcement_date: '2034-01-01',
+      },
+    ],
   });
   expect(result.structuredContent).not.toHaveProperty(
     'revision.amendment_enforcement_date',
     expect.anything(),
   );
   expect(fetchMock).toHaveBeenCalledTimes(2);
+  expectTextRequest(seen[0]!, scheduled);
+  expect(seen[1]!.pathname).toBe(`/api/2/law_revisions/${lawId}`);
+  expect(seen[1]!.search).toBe('?response_format=json');
 });
 
 it('keeps a text revision’s enforcement date when history reports a different placeholder', async () => {
@@ -639,7 +723,7 @@ it('keeps a text revision’s enforcement date when history reports a different 
     amendment_enforcement_date: '2028-01-01',
   });
   stubFetch((url) => {
-    if (url.pathname.startsWith('/api/2/law_data/')) return Response.json(pending);
+    if (url.pathname === `/api/2/law_data/${lawId}`) return Response.json(pending);
     return Response.json({
       law_info: current.law_info,
       revisions: [
@@ -673,7 +757,9 @@ it('marks a future-dated read whose enforcement date is e-Gov’s placeholder', 
     current_revision_status: 'UnEnforced',
     amendment_enforcement_date: '2027-04-01',
   } as const;
+  const seen: URL[] = [];
   const fetchMock = stubFetch((url) => {
+    seen.push(url);
     if (url.pathname === `/api/2/law_revisions/${lawId}`) {
       return Response.json({
         law_info: current.law_info,
@@ -681,7 +767,6 @@ it('marks a future-dated read whose enforcement date is e-Gov’s placeholder', 
       });
     }
     const date = url.searchParams.get('asof') ?? undefined;
-    expectTextRequest(url, lawId, date);
     return Response.json(
       date === '2028-08-01'
         ? wireText(lawBody, { law_revision_id: pending, ...placeholder })
@@ -699,6 +784,10 @@ it('marks a future-dated read whose enforcement date is e-Gov’s placeholder', 
     expect.anything(),
   );
   expect(fetchMock).toHaveBeenCalledTimes(3);
+  const textCalls = seen.filter((url) => url.pathname === `/api/2/law_data/${lawId}`);
+  expect(textCalls).toHaveLength(2);
+  expectTextRequest(textCalls[0]!, lawId, '2028-08-01');
+  expectTextRequest(textCalls[1]!, lawId, '2027-04-01');
 });
 
 it('recursively expands oversized text and keeps every leaf reachable in document order', async () => {
@@ -712,8 +801,10 @@ it('recursively expands oversized text and keeps every leaf reachable in documen
 </Paragraph>
 <Paragraph Num="2"><ParagraphNum>２</ParagraphNum><ParagraphSentence><Sentence>条の末尾。</Sentence></ParagraphSentence></Paragraph>
 </Article></MainProvision>`;
+  const seen: URL[] = [];
   stubFetch((url) => {
-    expectTextRequest(url, revision);
+    seen.push(url);
+    if (url.pathname === `/api/2/law_revisions/${lawId}`) return Response.json(wireHistory());
     return Response.json(wireText(body));
   });
   const query = { law_revision_id: revision };
@@ -753,7 +844,6 @@ it('recursively expands oversized text and keeps every leaf reachable in documen
   );
   const units = [
     { selector: `${parent}/ArticleTitle[1]`, markdown: '第一条' },
-    { selector: `${paragraph}/ParagraphNum[1]`, markdown: '1' },
     { selector: `${paragraph}/ParagraphSentence[1]`, markdown: '項の前置文。' },
     { selector: `${item}/ItemTitle[1]`, markdown: '一' },
     { selector: `${item}/ItemSentence[1]`, markdown: '号の前置文。' },
@@ -763,33 +853,39 @@ it('recursively expands oversized text and keeps every leaf reachable in documen
     { selector: `${parent}/Paragraph[2]`, markdown: '２\n\n条の末尾。' },
   ];
   for (const offset of [0, 3, 6]) {
+    const slice = units.slice(offset, offset + 3);
     expectJsonResult(await runToolContract(law, { ...query, part: parent, limit: 3, offset }), {
       revision: { law_revision_id: revision, updated },
       selection: { offset, limit: 3 },
-      total_count: 9,
-      count: 3,
-      next_offset: offset < 6 ? offset + 3 : null,
-      truncated: offset < 6,
-      units: units.slice(offset, offset + 3),
+      total_count: 8,
+      count: slice.length,
+      next_offset: offset + slice.length < 8 ? offset + slice.length : null,
+      truncated: offset + slice.length < 8,
+      units: slice,
     });
   }
   expectJsonResult(await runToolContract(law, { ...query, part: parent, offset: 11 }), {
     view: 'text',
     units: [],
     count: 0,
-    total_count: 9,
+    total_count: 8,
     truncated: false,
     next_offset: null,
     guidance: expect.stringContaining('offset zero'),
   });
+  const textCalls = seen.filter((url) => url.pathname.startsWith('/api/2/law_data/'));
+  expect(textCalls).toHaveLength(5);
+  for (const url of textCalls) expectTextRequest(url, revision);
 });
 
 it('repeats the column headings when an oversized appendix table is paged', async () => {
   const text = '条件'.repeat(6100);
   const header = '<tr><th>適用対象</th><th>適用条件</th></tr>';
   const selector = 'LawBody[1]/AppdxTable[1]/TableStruct[1]/Table[1]';
+  const seen: URL[] = [];
   stubFetch((url) => {
-    expectTextRequest(url, revision);
+    seen.push(url);
+    if (url.pathname === `/api/2/law_revisions/${lawId}`) return Response.json(wireHistory());
     return Response.json(
       wireText(
         `<MainProvision/><AppdxTable><AppdxTableTitle>別表第一</AppdxTableTitle><TableStruct><Table><TableHeaderRow><TableHeaderColumn>適用対象</TableHeaderColumn><TableHeaderColumn>適用条件</TableHeaderColumn></TableHeaderRow><TableRow><TableColumn>甲</TableColumn><TableColumn>${text}</TableColumn></TableRow><TableRow><TableColumn>乙</TableColumn><TableColumn>第二条件</TableColumn></TableRow></Table></TableStruct></AppdxTable>`,
@@ -842,14 +938,19 @@ it('repeats the column headings when an oversized appendix table is paged', asyn
     count: 1,
     units: [firstRow],
   });
+  const textCalls = seen.filter((url) => url.pathname.startsWith('/api/2/law_data/'));
+  expect(textCalls).toHaveLength(6);
+  for (const url of textCalls) expectTextRequest(url, revision);
 });
 
 it('keeps connected row spans and figure references together when paging an oversized table', async () => {
   const text = '条件'.repeat(6100);
   const selector = 'LawBody[1]/AppdxTable[1]/TableStruct[1]/Table[1]';
   const header = '<tr><th>適用対象</th><th>適用条件</th><th>備考</th></tr>';
+  const seen: URL[] = [];
   stubFetch((url) => {
-    expectTextRequest(url, revision);
+    seen.push(url);
+    if (url.pathname === `/api/2/law_revisions/${lawId}`) return Response.json(wireHistory());
     return Response.json(
       wireText(
         `<AppdxTable><AppdxTableTitle>別表第一</AppdxTableTitle><TableStruct><Table><TableHeaderRow><TableHeaderColumn>適用対象</TableHeaderColumn><TableHeaderColumn>適用条件</TableHeaderColumn><TableHeaderColumn>備考</TableHeaderColumn></TableHeaderRow><TableRow><TableColumn rowspan="2">甲</TableColumn><TableColumn colspan="2">${text}</TableColumn></TableRow><TableRow><TableColumn rowspan="2">継続</TableColumn><TableColumn>中段</TableColumn></TableRow><TableRow><TableColumn>下段</TableColumn><TableColumn><FigStruct><Fig src="./図版/図 1&amp;2.png"/></FigStruct></TableColumn></TableRow><TableRow><TableColumn colspan="3">乙</TableColumn></TableRow></Table></TableStruct></AppdxTable>`,
@@ -875,13 +976,18 @@ it('keeps connected row spans and figure references together when paging an over
     next_offset: null,
     units: [{ markdown: `<table>${header}<tr><td colspan="3">乙</td></tr></table>`, figures: [] }],
   });
+  const textCalls = seen.filter((url) => url.pathname.startsWith('/api/2/law_data/'));
+  expect(textCalls).toHaveLength(2);
+  for (const url of textCalls) expectTextRequest(url, revision);
 });
 
 it('rebuilds the same pinned revision when the text endpoint reports a correction', async () => {
   let observedUpdate = updated;
   let sentence = '訂正前。';
+  const seen: URL[] = [];
   const fetchMock = stubFetch((url) => {
-    expectTextRequest(url, revision);
+    seen.push(url);
+    if (url.pathname === `/api/2/law_revisions/${lawId}`) return Response.json(wireHistory());
     return Response.json(
       wireText(`<MainProvision>${simpleArticle(1, '第一条', sentence)}</MainProvision>`, {
         updated: observedUpdate,
@@ -901,10 +1007,14 @@ it('rebuilds the same pinned revision when the text endpoint reports a correctio
     }),
     {
       revision: { law_revision_id: revision, updated: observedUpdate },
-      provisions: [{ markdown: '第一条\n\n1\n\n訂正後。' }],
+      provisions: [{ markdown: '第一条\n\n訂正後。' }],
     },
   );
-  expect(fetchMock).toHaveBeenCalledTimes(2);
+  expect(fetchMock).toHaveBeenCalledTimes(3);
+  const textCalls = seen.filter((url) => url.pathname === `/api/2/law_data/${revision}`);
+  expect(textCalls).toHaveLength(2);
+  for (const url of textCalls) expectTextRequest(url, revision);
+  expect(seen.filter((url) => url.pathname === `/api/2/law_revisions/${lawId}`)).toHaveLength(1);
 });
 
 it('validates a malformed canonical part before resolving a missing revision', async () => {
@@ -927,12 +1037,13 @@ it('validates a malformed canonical part before resolving a missing revision', a
 
 it('returns zero counts, an empty outline and text page, and a revision lookup miss', async () => {
   const absent = revisionId(lawId, '20380101');
+  const seen: URL[] = [];
   stubFetch((url) => {
-    if (url.pathname.endsWith(absent)) {
-      expectTextRequest(url, absent);
+    seen.push(url);
+    if (url.pathname === `/api/2/law_revisions/${lawId}`) return Response.json(wireHistory());
+    if (url.pathname === `/api/2/law_data/${absent}`) {
       return Response.json({ code: '404004', message: '法令情報なし' }, { status: 404 });
     }
-    expectTextRequest(url, revision);
     return Response.json(wireText('<LawTitle/>'));
   });
   expectJsonResult(await runToolContract(law, { law_revision_id: revision }), {
@@ -956,6 +1067,11 @@ it('returns zero counts, an empty outline and text page, and a revision lookup m
     truncated: false,
     guidance: expect.stringContaining('jplaw_list_revisions'),
   });
+  const textCalls = seen.filter((url) => url.pathname.startsWith('/api/2/law_data/'));
+  expect(textCalls).toHaveLength(3);
+  expectTextRequest(textCalls[0]!, revision);
+  expectTextRequest(textCalls[1]!, revision);
+  expectTextRequest(textCalls[2]!, absent);
 });
 
 it('rejects an empty provision batch before fetching', async () => {
@@ -975,8 +1091,10 @@ it('rejects an empty provision batch before fetching', async () => {
 
 it('rejects text for an unexpected pinned revision and allows a subsequent valid read', async () => {
   let upstreamRevision = revisionId(lawId, '20370101');
+  const seen: URL[] = [];
   const fetchMock = stubFetch((url) => {
-    expectTextRequest(url, revision);
+    seen.push(url);
+    if (url.pathname === `/api/2/law_revisions/${lawId}`) return Response.json(wireHistory());
     return Response.json(wireText(lawBody, { law_revision_id: upstreamRevision }));
   });
   expectError(
@@ -989,12 +1107,21 @@ it('rejects text for an unexpected pinned revision and allows a subsequent valid
     found: true,
     revision: { law_revision_id: revision },
   });
-  expect(fetchMock).toHaveBeenCalledTimes(2);
+  expect(fetchMock).toHaveBeenCalledTimes(3);
+  expect(seen.map((url) => url.pathname)).toEqual([
+    `/api/2/law_data/${revision}`,
+    `/api/2/law_data/${revision}`,
+    `/api/2/law_revisions/${lawId}`,
+  ]);
+  expectTextRequest(seen[0]!, revision);
+  expectTextRequest(seen[1]!, revision);
 });
 
 it('includes stable error reasons and recovery hints on both surfaces', async () => {
+  const seen: URL[] = [];
   stubFetch((url) => {
-    expectTextRequest(url, revision);
+    seen.push(url);
+    if (url.pathname === `/api/2/law_revisions/${lawId}`) return Response.json(wireHistory());
     return Response.json(wireText());
   });
   const invalidPart = await runToolContract(law, { law_revision_id: revision, part: 'invalid' });
@@ -1007,6 +1134,9 @@ it('includes stable error reasons and recovery hints on both surfaces', async ()
     law_revision_id: revision,
     provisions: ['第一条第零号'],
   });
+  const textCalls = seen.filter((url) => url.pathname.startsWith('/api/2/law_data/'));
+  expect(textCalls).toHaveLength(1);
+  expectTextRequest(textCalls[0]!, revision);
   const addressHint =
     'Call jplaw_list_reference with topic provision_addresses for valid address forms.';
   expectError(invalidAddress, JsonRpcErrorCode.ValidationError, addressHint);
@@ -1065,11 +1195,13 @@ it('includes stable error reasons and recovery hints on both surfaces', async ()
     'limit',
   );
   expect(noFetch).not.toHaveBeenCalled();
+  const rejectedUrls: URL[] = [];
   stubFetch((url) => {
-    expectTextRequest(url, lawId);
+    rejectedUrls.push(url);
     return Response.json({ code: '400001', message: '不正な指定' }, { status: 400 });
   });
   const rejected = await runToolContract(law, { law: lawId });
+  expectTextRequest(rejectedUrls[0]!, lawId);
   const upstreamHint =
     'Call jplaw_list_reference with topic upstream_errors to check the reported code.';
   expectError(rejected, JsonRpcErrorCode.InvalidParams, upstreamHint);
@@ -1077,3 +1209,557 @@ it('includes stable error reasons and recovery hints on both surfaces', async ()
     error: { data: { reason: 'upstream_rejected_query', recovery: { hint: upstreamHint } } },
   });
 });
+
+it('decodes valid base64 with ASCII whitespace without Uint8Array.fromBase64 and rejects malformed XML/base64 with cause', () => {
+  const fromBase64Spy =
+    'fromBase64' in Uint8Array
+      ? vi.spyOn(Uint8Array as unknown as { fromBase64: (s: string) => Uint8Array }, 'fromBase64')
+      : undefined;
+  const rawXml = `<Law LawId="${lawId}"><LawNum>${current.law_info.law_num}</LawNum><LawBody><MainProvision/></LawBody></Law>`;
+  const validB64 = Buffer.from(rawXml, 'utf8').toString('base64');
+  const wrappedB64 = `  ${validB64.slice(0, 12)}\r\n\t${validB64.slice(12, 24)}\f ${validB64.slice(24)}\n`;
+  const body = parseLawXml(wrappedB64, lawId, current.law_info.law_num);
+  expect(body.tagName).toBe('LawBody');
+  if (fromBase64Spy) {
+    expect(fromBase64Spy).not.toHaveBeenCalled();
+    fromBase64Spy.mockRestore();
+  }
+
+  const expectSerializationError = (encoded: string, lawNum?: string) => {
+    let caught: unknown;
+    try {
+      parseLawXml(encoded, lawId, lawNum);
+    } catch (error) {
+      caught = error;
+    }
+    expect(caught).toBeInstanceOf(McpError);
+    if (!(caught instanceof McpError)) throw new Error('Expected McpError');
+    expect(caught.code).toBe(JsonRpcErrorCode.SerializationError);
+    return caught;
+  };
+
+  // Malformed base64 variants must all throw SerializationError
+  const malformedBase64 = [
+    '',
+    '   \r\n\t ',
+    `${validB64}!!!`,
+    `${validB64}A`,
+    'A===',
+    '====',
+    'AA==AA==',
+    'AB=C',
+    'SGVs-G8=',
+    'SGVs_G8=',
+    'SGVs\u000bG8=',
+  ];
+  for (const bad of malformedBase64) expectSerializationError(bad, current.law_info.law_num);
+
+  // Invalid UTF-8 bytes preserve cause on SerializationError
+  expect(
+    expectSerializationError(Buffer.from([0xff, 0xfe, 0xfd]).toString('base64')).cause,
+  ).toBeInstanceOf(TypeError);
+
+  // Malformed XML preserves parser cause on SerializationError
+  expect(
+    expectSerializationError(Buffer.from('<Law><LawBody>', 'utf8').toString('base64')).cause,
+  ).toBeInstanceOf(Error);
+
+  // DTD, wrong root, LawId/LawBody/LawNum mismatches throw SerializationError
+  const badXmls = [
+    `<!DOCTYPE Law><Law LawId="${lawId}"><LawNum>${current.law_info.law_num}</LawNum><LawBody/></Law>`,
+    `<Other><LawNum>${current.law_info.law_num}</LawNum><LawBody/></Other>`,
+    `<Law LawId="999AC0000000099"><LawNum>${current.law_info.law_num}</LawNum><LawBody/></Law>`,
+    `<Law LawId="${lawId}"><LawNum>${current.law_info.law_num}</LawNum></Law>`,
+    `<Law LawId="${lawId}"><LawNum>${current.law_info.law_num}</LawNum><LawBody/><LawBody/></Law>`,
+    `<Law LawId="${lawId}"><LawBody/></Law>`,
+    `<Law LawId="${lawId}"><LawNum>昭和二十年法律第一号</LawNum><LawBody/></Law>`,
+  ];
+  for (const xml of badXmls) {
+    expectSerializationError(Buffer.from(xml, 'utf8').toString('base64'), current.law_info.law_num);
+  }
+
+  // Unrelated runtime errors are not swallowed as SerializationError
+  expect(() => parseLawXml(null as unknown as string, lawId)).toThrow(TypeError);
+});
+
+it('omits synthetic paragraph numbers when ParagraphNum is empty while preserving published numbers', async () => {
+  const body = `
+<Preamble>
+<Paragraph Num="1"><ParagraphNum/><ParagraphSentence><Sentence>前文第一段落。</Sentence></ParagraphSentence></Paragraph>
+<Paragraph Num="2"><ParagraphNum/><ParagraphSentence><Sentence>前文第二段落。</Sentence></ParagraphSentence></Paragraph>
+</Preamble>
+<MainProvision>
+<Article Num="90"><ArticleCaption>（公序良俗）</ArticleCaption><ArticleTitle>第九十条</ArticleTitle>
+<Paragraph Num="1"><ParagraphNum/><ParagraphSentence><Sentence>公の秩序に反する法律行為は、無効とする。</Sentence></ParagraphSentence></Paragraph>
+<Paragraph Num="2"><ParagraphNum>２</ParagraphNum><ParagraphSentence><Sentence>第二項本文。</Sentence></ParagraphSentence></Paragraph>
+</Article>
+<Paragraph Num="1"><ParagraphNum>１</ParagraphNum><ParagraphSentence><Sentence>元号は、政令で定める。</Sentence></ParagraphSentence></Paragraph>
+</MainProvision>`;
+  stubFetch((url) => {
+    if (url.pathname === `/api/2/law_revisions/${lawId}`) {
+      return Response.json({ law_info: current.law_info, revisions: [current.revision_info] });
+    }
+    return Response.json(wireText(body));
+  });
+  expectJsonResult(
+    await runToolContract(provision, { law_revision_id: revision, provisions: ['第九十条'] }),
+    {
+      provisions: [
+        {
+          status: 'found',
+          markdown:
+            '（公序良俗）\n\n第九十条\n\n公の秩序に反する法律行為は、無効とする。\n\n２\n\n第二項本文。',
+        },
+      ],
+    },
+  );
+  expectJsonResult(await runToolContract(law, { law_revision_id: revision, part: '前文' }), {
+    units: [{ markdown: '前文第一段落。\n\n前文第二段落。' }],
+  });
+  expectJsonResult(
+    await runToolContract(law, {
+      law_revision_id: revision,
+      part: 'LawBody[1]/MainProvision[1]/Paragraph[1]',
+    }),
+    {
+      units: [{ markdown: '１\n\n元号は、政令で定める。' }],
+    },
+  );
+});
+
+it('reports law-level upcoming_revisions earliest-first across same-date and sparse UnEnforced rows and degrades best-effort', async () => {
+  const stagedLawId = '507AC0000000056';
+  const stagedCurrent = `${stagedLawId}_20250606_000000000000000`;
+  const stagedNext1 = `${stagedLawId}_20271205_000000000000000`;
+  const stagedNext2 = `${stagedLawId}_20280613_000000000000000`;
+  const stagedLawInfo = {
+    law_type: 'Act',
+    law_id: stagedLawId,
+    law_num: '令和七年法律第五十六号',
+    law_num_era: 'Reiwa',
+    law_num_year: 7,
+    law_num_type: 'Act',
+    law_num_num: '056',
+    promulgation_date: '2025-06-06',
+  };
+  const stagedRevisions = [
+    {
+      law_revision_id: stagedNext2,
+      law_type: 'Act',
+      law_title: '譲渡担保契約及び所有権留保契約に関する法律',
+      abbrev: null,
+      category: '民事',
+      updated: '2025-06-16T12:59:15+09:00',
+      amendment_promulgate_date: '2025-06-06',
+      amendment_enforcement_date: null,
+      amendment_enforcement_comment: '関係法律の整備に関する法律の施行の日',
+      amendment_scheduled_enforcement_date: '2028-06-13',
+      amendment_law_id: null,
+      amendment_law_title: null,
+      amendment_law_num: null,
+      repeal_status: 'None',
+      repeal_date: null,
+      remain_in_force: false,
+      current_revision_status: 'UnEnforced',
+    },
+    {
+      law_revision_id: stagedNext1,
+      law_type: 'Act',
+      law_title: '譲渡担保契約及び所有権留保契約に関する法律',
+      abbrev: null,
+      category: '民事',
+      updated: '2025-06-16T12:56:54+09:00',
+      amendment_promulgate_date: '2025-06-06',
+      amendment_enforcement_date: '2027-12-05',
+      amendment_enforcement_comment:
+        '公布の日から起算して二年六月を超えない範囲内において政令で定める日',
+      amendment_scheduled_enforcement_date: '2027-12-05',
+      amendment_law_id: null,
+      amendment_law_title: null,
+      amendment_law_num: null,
+      repeal_status: 'None',
+      repeal_date: null,
+      remain_in_force: false,
+      current_revision_status: 'UnEnforced',
+    },
+    {
+      law_revision_id: stagedCurrent,
+      law_type: 'Act',
+      law_title: '譲渡担保契約及び所有権留保契約に関する法律',
+      abbrev: null,
+      category: '民事',
+      updated: '2025-06-06T09:59:54+09:00',
+      amendment_promulgate_date: '2025-06-06',
+      amendment_enforcement_date: '2025-06-06',
+      amendment_enforcement_comment: null,
+      amendment_scheduled_enforcement_date: null,
+      amendment_law_id: null,
+      amendment_law_title: null,
+      amendment_law_num: null,
+      repeal_status: 'None',
+      repeal_date: null,
+      remain_in_force: false,
+      current_revision_status: 'CurrentEnforced',
+    },
+  ] as const;
+
+  const stagedXml = Buffer.from(
+    `<Law LawId="${stagedLawId}"><LawNum>${stagedLawInfo.law_num}</LawNum><LawBody><MainProvision>${simpleArticle(1, '第一条', '趣旨。')}</MainProvision></LawBody></Law>`,
+  ).toString('base64');
+
+  const stagedByPath = new Map(
+    stagedRevisions.map((r) => [`/api/2/law_data/${r.law_revision_id}`, r]),
+  );
+  stubFetch((url) => {
+    if (url.pathname === `/api/2/law_revisions/${stagedLawId}`) {
+      return Response.json({ law_info: stagedLawInfo, revisions: stagedRevisions });
+    }
+    const rev = stagedByPath.get(url.pathname);
+    if (rev) {
+      return Response.json({
+        law_info: stagedLawInfo,
+        revision_info: rev,
+        law_full_text: stagedXml,
+      });
+    }
+    return new Response(null, { status: 404 });
+  });
+
+  // CurrentEnforced read returns both sparse staged UnEnforced rows earliest-first without fabricating null fields
+  const fromCurrent = await runToolContract(provision, {
+    law_revision_id: stagedCurrent,
+    provisions: ['第一条'],
+  });
+  expectJsonResult(fromCurrent, {
+    found: true,
+    upcoming_revisions: [
+      {
+        law_revision_id: stagedNext1,
+        amendment_enforcement_date: '2027-12-05',
+        amendment_scheduled_enforcement_date: '2027-12-05',
+        enforcement_date_placeholder: true,
+      },
+      {
+        law_revision_id: stagedNext2,
+        amendment_scheduled_enforcement_date: '2028-06-13',
+        enforcement_date_placeholder: true,
+      },
+    ],
+  });
+  const parsedCurrent = provision.output.parse(fromCurrent.structuredContent);
+  expect(parsedCurrent.upcoming_revisions?.[0]).not.toHaveProperty('amendment_law_num');
+  expect(parsedCurrent.upcoming_revisions?.[0]).not.toHaveProperty('amendment_law_title');
+  expect(parsedCurrent.upcoming_revisions?.[1]).not.toHaveProperty('amendment_enforcement_date');
+
+  // Intermediate UnEnforced read returns only the later one
+  expectJsonResult(await runToolContract(law, { law_revision_id: stagedNext1, part: '本則' }), {
+    found: true,
+    view: 'text',
+    upcoming_revisions: [
+      {
+        law_revision_id: stagedNext2,
+        amendment_scheduled_enforcement_date: '2028-06-13',
+        enforcement_date_placeholder: true,
+      },
+    ],
+  });
+
+  // Latest UnEnforced read omits upcoming_revisions
+  const fromLatest = await runToolContract(law, { law_revision_id: stagedNext2 });
+  expectJsonResult(fromLatest, { found: true, view: 'outline' });
+  expect(fromLatest.structuredContent).not.toHaveProperty('upcoming_revisions');
+});
+
+it('orders same-date UnEnforced revisions by /law_revisions position and propagates caller aborts while degrading transient history failures', async () => {
+  const taxLawId = '340AC0000000033';
+  const revCurrent = `${taxLawId}_20261201_508AC0000000012`;
+  const revSame1 = `${taxLawId}_20270101_505AC0000000003`;
+  const revSame2 = `${taxLawId}_20270101_506AC0000000008`;
+  const revSame3 = `${taxLawId}_20270101_507AC0000000013`;
+  const revSame4 = `${taxLawId}_20270101_508AC0000000012`;
+  const revPrev = `${taxLawId}_20250401_507AC0000000013`;
+  const taxLawInfo = {
+    law_type: 'Act',
+    law_id: taxLawId,
+    law_num: '昭和四十年法律第三十三号',
+    law_num_era: 'Showa',
+    law_num_year: 40,
+    law_num_type: 'Act',
+    law_num_num: '033',
+    promulgation_date: '1965-03-31',
+  };
+  const makeRev = (
+    id: string,
+    status: 'UnEnforced' | 'CurrentEnforced' | 'PreviousEnforced',
+    date: string,
+    num: string,
+  ) => ({
+    law_revision_id: id,
+    law_type: 'Act',
+    law_title: '所得税法',
+    updated: '2026-09-08T14:52:58+09:00',
+    amendment_enforcement_date: date,
+    amendment_law_num: num,
+    amendment_law_title: '所得税法等の一部を改正する法律',
+    current_revision_status: status,
+  });
+  const taxRevs = [
+    makeRev(revSame4, 'UnEnforced', '2027-01-01', '令和八年法律第十二号'),
+    makeRev(revSame3, 'UnEnforced', '2027-01-01', '令和七年法律第十三号'),
+    makeRev(revSame2, 'UnEnforced', '2027-01-01', '令和六年法律第八号'),
+    makeRev(revSame1, 'UnEnforced', '2027-01-01', '令和五年法律第三号'),
+    makeRev(revCurrent, 'CurrentEnforced', '2026-12-01', '令和八年法律第十二号'),
+    makeRev(revPrev, 'PreviousEnforced', '2025-04-01', '令和七年法律第十三号'),
+  ];
+  const taxXml = Buffer.from(
+    `<Law LawId="${taxLawId}"><LawNum>${taxLawInfo.law_num}</LawNum><LawBody><MainProvision>${simpleArticle(1, '第一条', '趣旨。')}</MainProvision></LawBody></Law>`,
+  ).toString('base64');
+
+  stubFetch((url) => {
+    if (url.pathname === `/api/2/law_revisions/${taxLawId}`) {
+      return Response.json({ law_info: taxLawInfo, revisions: taxRevs });
+    }
+    const id = url.pathname.split('/').at(-1);
+    const rev = taxRevs.find((r) => r.law_revision_id === id) ?? taxRevs[4];
+    return Response.json({ law_info: taxLawInfo, revision_info: rev, law_full_text: taxXml });
+  });
+
+  // Reading revSame2 (2nd of 4 same-date revisions) emits only revSame3 and revSame4, earliest-first
+  expectJsonResult(
+    await runToolContract(provision, { law_revision_id: revSame2, provisions: ['第一条'] }),
+    {
+      found: true,
+      upcoming_revisions: [
+        {
+          law_revision_id: revSame3,
+          amendment_law_num: '令和七年法律第十三号',
+          amendment_law_title: '所得税法等の一部を改正する法律',
+          amendment_enforcement_date: '2027-01-01',
+        },
+        {
+          law_revision_id: revSame4,
+          amendment_law_num: '令和八年法律第十二号',
+          amendment_law_title: '所得税法等の一部を改正する法律',
+          amendment_enforcement_date: '2027-01-01',
+        },
+      ],
+    },
+  );
+
+  // Reading PreviousEnforced emits only later UnEnforced revisions (not CurrentEnforced)
+  expectJsonResult(await runToolContract(law, { law_revision_id: revPrev }), {
+    found: true,
+    upcoming_revisions: [
+      { law_revision_id: revSame1 },
+      { law_revision_id: revSame2 },
+      { law_revision_id: revSame3 },
+      { law_revision_id: revSame4 },
+    ],
+  });
+
+  // Best-effort degradation on 404/403/422/429/500/timeout/network failures
+  vi.useFakeTimers();
+  vi.spyOn(AbortSignal, 'timeout').mockImplementation((ms) => {
+    const controller = new AbortController();
+    setTimeout(
+      () => controller.abort(new DOMException('The operation timed out.', 'TimeoutError')),
+      ms,
+    );
+    return controller.signal;
+  });
+  const failures: Array<(init?: RequestInit) => Response | Promise<Response>> = [
+    () => Response.json({ code: '404001', message: 'なし' }, { status: 404 }),
+    () => new Response(null, { status: 403 }),
+    () => new Response(null, { status: 422 }),
+    () => new Response(null, { status: 429, headers: { 'Retry-After': '30' } }),
+    () => new Response(null, { status: 500 }),
+    () => {
+      throw new TypeError('network down');
+    },
+    (init) =>
+      new Promise<Response>((_resolve, reject) => {
+        init?.signal?.addEventListener('abort', () => reject(init.signal?.reason), { once: true });
+      }),
+  ];
+  for (const [idx, failResponse] of failures.entries()) {
+    const freshLawId = `502AC000000000${idx + 1}`;
+    const freshRev = revisionId(freshLawId);
+    const freshMeta = wireLaw(freshLawId, 'Act', '耐障害法');
+    const freshXml = Buffer.from(
+      `<Law LawId="${freshLawId}"><LawNum>${freshMeta.law_info.law_num}</LawNum><LawBody><MainProvision>${simpleArticle(1, '第一条', '本文。')}</MainProvision></LawBody></Law>`,
+    ).toString('base64');
+    vi.stubGlobal(
+      'fetch',
+      vi.fn((input: URL | string, init?: RequestInit) => {
+        const url = new URL(input);
+        if (url.origin !== 'https://laws.e-gov.go.jp') return new Response(null, { status: 404 });
+        if (url.pathname === `/api/2/law_revisions/${freshLawId}`) return failResponse(init);
+        return Promise.resolve(Response.json({ ...freshMeta, law_full_text: freshXml }));
+      }),
+    );
+    const pending = runToolContract(provision, {
+      law_revision_id: freshRev,
+      provisions: ['第一条'],
+    });
+    await vi.advanceTimersByTimeAsync(6_000);
+    const res = await pending;
+    expectJsonResult(res, { found: true, provisions: [{ status: 'found' }] });
+    expect(res.structuredContent).not.toHaveProperty('upcoming_revisions');
+  }
+  // Stalled /law_revisions also degrades cleanly on jplaw_get_law after the 5s local timeout
+  const stalledLawId = '502AC0000000099';
+  const stalledRev = revisionId(stalledLawId);
+  const stalledMeta = wireLaw(stalledLawId, 'Act', '遅延耐障害法');
+  const stalledXml = Buffer.from(
+    `<Law LawId="${stalledLawId}"><LawNum>${stalledMeta.law_info.law_num}</LawNum><LawBody><MainProvision>${simpleArticle(1, '第一条', '本文。')}</MainProvision></LawBody></Law>`,
+  ).toString('base64');
+  vi.stubGlobal(
+    'fetch',
+    vi.fn((input: URL | string, init?: RequestInit) => {
+      const url = new URL(input);
+      if (url.origin !== 'https://laws.e-gov.go.jp') return new Response(null, { status: 404 });
+      if (url.pathname === `/api/2/law_revisions/${stalledLawId}`) {
+        return new Promise<Response>((_resolve, reject) => {
+          init?.signal?.addEventListener('abort', () => reject(init.signal?.reason), {
+            once: true,
+          });
+        });
+      }
+      return Promise.resolve(Response.json({ ...stalledMeta, law_full_text: stalledXml }));
+    }),
+  );
+  const stalledLawPending = runToolContract(law, { law_revision_id: stalledRev });
+  await vi.advanceTimersByTimeAsync(6_000);
+  const stalledLawRes = await stalledLawPending;
+  expectJsonResult(stalledLawRes, { found: true, view: 'outline' });
+  expect(stalledLawRes.structuredContent).not.toHaveProperty('upcoming_revisions');
+
+  // Caller abort during a stalled /law_revisions still rejects RequestCancelled
+  const stalledAbortLawId = '502AC0000000098';
+  const stalledAbortRev = revisionId(stalledAbortLawId);
+  const stalledAbortMeta = wireLaw(stalledAbortLawId, 'Act', '中断遅延法');
+  const stalledAbortXml = Buffer.from(
+    `<Law LawId="${stalledAbortLawId}"><LawNum>${stalledAbortMeta.law_info.law_num}</LawNum><LawBody><MainProvision>${simpleArticle(1, '第一条', '本文。')}</MainProvision></LawBody></Law>`,
+  ).toString('base64');
+  const stalledEntered = Promise.withResolvers<void>();
+  vi.stubGlobal(
+    'fetch',
+    vi.fn((input: URL | string, init?: RequestInit) => {
+      const url = new URL(input);
+      if (url.origin !== 'https://laws.e-gov.go.jp') return new Response(null, { status: 404 });
+      if (url.pathname === `/api/2/law_revisions/${stalledAbortLawId}`) {
+        stalledEntered.resolve();
+        return new Promise<Response>((_resolve, reject) => {
+          init?.signal?.addEventListener('abort', () => reject(init.signal?.reason), {
+            once: true,
+          });
+        });
+      }
+      return Promise.resolve(
+        Response.json({ ...stalledAbortMeta, law_full_text: stalledAbortXml }),
+      );
+    }),
+  );
+  const stalledAbortController = new AbortController();
+  const stalledAbortPending = runToolContract(
+    law,
+    { law_revision_id: stalledAbortRev },
+    { context: { signal: stalledAbortController.signal } },
+  );
+  await stalledEntered.promise;
+  stalledAbortController.abort(new DOMException('Caller cancelled during history.', 'AbortError'));
+  expectError(
+    await stalledAbortPending,
+    JsonRpcErrorCode.RequestCancelled,
+    'Caller cancelled during history.',
+  );
+  vi.restoreAllMocks();
+  vi.useRealTimers();
+
+  // Caller abort during /law_revisions MUST propagate even when abort reason looks like an upstream error
+  const { upcomingRevisions } = await import('@/services/law/law-service.js');
+  for (const abortReason of [
+    serviceUnavailable('caller cancelled with upstream-shaped error'),
+    new EgovError('404004', 404),
+  ]) {
+    const abortLawId = abortReason instanceof EgovError ? '503AC0000000001' : '503AC0000000002';
+    const abortRev = revisionId(abortLawId);
+    const abortMeta = wireLaw(abortLawId, 'Act', '中断法');
+    const abortXml = Buffer.from(
+      `<Law LawId="${abortLawId}"><LawNum>${abortMeta.law_info.law_num}</LawNum><LawBody><MainProvision>${simpleArticle(1, '第一条', '本文。')}</MainProvision></LawBody></Law>`,
+    ).toString('base64');
+    const directController = new AbortController();
+    stubFetch((url) => {
+      if (url.pathname === `/api/2/law_revisions/${abortLawId}`) {
+        directController.abort(abortReason);
+        return Response.json({ code: '404004', message: '無し' }, { status: 404 });
+      }
+      return Response.json({ ...abortMeta, law_full_text: abortXml });
+    });
+    await expect(upcomingRevisions(abortLawId, abortRev, directController.signal)).rejects.toBe(
+      abortReason,
+    );
+
+    const toolController = new AbortController();
+    const toolLawId = abortReason instanceof EgovError ? '503AC0000000003' : '503AC0000000004';
+    const toolRev = revisionId(toolLawId);
+    const toolMeta = wireLaw(toolLawId, 'Act', '中断法');
+    const toolXml = Buffer.from(
+      `<Law LawId="${toolLawId}"><LawNum>${toolMeta.law_info.law_num}</LawNum><LawBody><MainProvision>${simpleArticle(1, '第一条', '本文。')}</MainProvision></LawBody></Law>`,
+    ).toString('base64');
+    stubFetch((url) => {
+      if (url.pathname === `/api/2/law_revisions/${toolLawId}`) {
+        toolController.abort(abortReason);
+        return Response.json({ code: '404004', message: '無し' }, { status: 404 });
+      }
+      return Response.json({ ...toolMeta, law_full_text: toolXml });
+    });
+    const abortedResult = await runToolContract(
+      provision,
+      { law_revision_id: toolRev, provisions: ['第一条'] },
+      { context: { signal: toolController.signal } },
+    );
+    expect(abortedResult.isError).toBe(true);
+  }
+});
+
+it('validates base64 syntax in linear CPU time across 5k to 320k inputs', () => {
+  const baseSize = 5_000;
+  const shapes: Array<[string, (n: number) => string]> = [
+    ['base64_tail_garbage', (n) => `${'AAAA'.repeat(n / 4)}!`],
+    ['crlf_whitespace', (n) => `${'  \r\n'.repeat(n / 4)}!`],
+    ['section_line_break', (n) => `${'§1 x'.repeat(n / 4)}\ny`],
+    ['base64_then_section_break', (n) => `${'AAAA'.repeat(n / 4)}\n§1 x`],
+  ];
+  const runRejected = (input: string) => {
+    try {
+      parseLawXml(input, lawId);
+    } catch {
+      // Expected SerializationError after full scan.
+    }
+  };
+  const measureCpuUs = (input: string, reps: number, runs: number) => {
+    let best = Infinity;
+    for (let run = 0; run < runs; run++) {
+      const before = process.threadCpuUsage();
+      for (let r = 0; r < reps; r++) runRejected(input);
+      const delta = process.threadCpuUsage(before);
+      const total = delta.user + delta.system;
+      if (total < best) best = total;
+    }
+    return best;
+  };
+
+  for (const [, build] of shapes) {
+    const baseInput = build(baseSize);
+    // Warmup JIT before timing
+    for (let w = 0; w < 10; w++) runRejected(baseInput);
+    for (const factor of [2, 4, 8, 16, 32, 64]) {
+      const largerInput = build(baseSize * factor);
+      const baseUs = measureCpuUs(baseInput, 12, 5);
+      const largeUs = measureCpuUs(largerInput, 12, 3);
+      const floorUs = Math.max(baseUs, 150);
+      expect(largeUs).toBeLessThanOrEqual(floorUs * factor * 4);
+    }
+  }
+}, 0);

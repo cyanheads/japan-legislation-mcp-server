@@ -4,6 +4,7 @@
  */
 import { z } from '@cyanheads/mcp-ts-core';
 import type { Element } from '@xmldom/xmldom';
+import { parseLawNumber } from '@/services/catalog/law-number.js';
 import { elements, type Figure, renderXml } from './law-xml.js';
 import {
   isItemBranch,
@@ -32,6 +33,10 @@ const appendixOrdinal = new RegExp(`^(${appendixLabel}第)(${numeral}(?:の${num
 export const canonicalSelector = /^LawBody\[1\](?:\/[A-Za-z][A-Za-z0-9]*\[[1-9]\d*\])*$/u;
 const structureToken = new RegExp(`第(${numeral})(編|章|節|款|目)((?:の${numeral})*)`, 'gu');
 const leadingStructureToken = new RegExp(`^${structureToken.source}`, 'u');
+const leadingEraDate = new RegExp(
+  `^(?:明治|大正|昭和|平成|令和)(?:元|${numeral})年${numeral}月${numeral}日`,
+  'u',
+);
 
 /** Canonical selector and human context for a unit of the selected revision. */
 export const outlineEntrySchema = z
@@ -86,6 +91,28 @@ function text(node: Element | undefined): string | undefined {
 
 function normalizeLabel(label: string): string {
   return label.normalize('NFKC').replace(/\s/gu, '');
+}
+
+function parseAmendmentLawNumber(raw: string) {
+  const normalized = normalizeLabel(raw);
+  if (leadingEraDate.test(normalized)) {
+    // Central Government Reform instruments prefix a promulgation date before a separate era-year number.
+    const trailing = parseLawNumber(normalized.replace(leadingEraDate, ''));
+    if (trailing) return trailing;
+  }
+  return parseLawNumber(normalized);
+}
+
+function amendmentLawNumberMatches(
+  submitted: NonNullable<ReturnType<typeof parseLawNumber>>,
+  target: NonNullable<ReturnType<typeof parseLawNumber>>,
+): boolean {
+  return (
+    submitted.gregorianYear === target.gregorianYear &&
+    (!submitted.era || !target.era || submitted.era === target.era) &&
+    submitted.issuer === target.issuer &&
+    submitted.serialKey === target.serialKey
+  );
 }
 
 function normalizeAppendixOrdinal(label: string): string {
@@ -433,6 +460,7 @@ export class LawIndex {
     const rootKind = rootPartKinds.get(label);
     const path = structurePath(part, true);
     const ordinal = normalizeAppendixOrdinal(label);
+    const submittedLawNumber = parseAmendmentLawNumber(label);
     const candidates = rootKind ? this.root.children : this.outlineNodes;
     const matches = candidates.filter((node) => {
       if (rootKind) return node.entry.kind === rootKind;
@@ -454,6 +482,13 @@ export class LawIndex {
       }
       if (label === '附則')
         return node.entry.kind === 'SupplProvision' && !node.entry.amending_law_num;
+      if (node.entry.kind === 'SupplProvision' && node.entry.amending_law_num) {
+        if (normalizeLabel(node.entry.amending_law_num) === label) return true;
+        if (submittedLawNumber) {
+          const target = parseAmendmentLawNumber(node.entry.amending_law_num);
+          if (target && amendmentLawNumberMatches(submittedLawNumber, target)) return true;
+        }
+      }
       const candidateLabel = normalizeLabel(node.entry.label);
       if (appendix.test(node.entry.kind))
         return normalizeAppendixOrdinal(candidateLabel) === ordinal;
@@ -462,7 +497,13 @@ export class LawIndex {
         candidateLabel === label
       );
     });
-    if (!matches.length && !rootKind && !path && !recognizedLabel.test(label))
+    if (
+      !matches.length &&
+      !rootKind &&
+      !path &&
+      !recognizedLabel.test(label) &&
+      !submittedLawNumber
+    )
       return { kind: 'invalid' };
     return matches.length === 1 && matches[0]
       ? { kind: 'found', node: matches[0] }

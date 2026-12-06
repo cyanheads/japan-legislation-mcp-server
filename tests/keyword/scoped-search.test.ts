@@ -71,8 +71,12 @@ afterEach(() => {
 });
 
 it('pages unique operative paragraphs and reopens the returned structured address', async () => {
+  const seen: URL[] = [];
   const fetchMock = stubFetch((url) => {
-    expect(url.pathname).toMatch(new RegExp(`^/api/2/law_data/(?:${actId}|${pinned})$`));
+    seen.push(url);
+    if (url.pathname === `/api/2/law_revisions/${actId}`) {
+      return Response.json({ law_info: current.law_info, revisions: [current.revision_info] });
+    }
     return Response.json(wireText(body));
   });
   const first = await runToolContract(searchText, {
@@ -80,6 +84,7 @@ it('pages unique operative paragraphs and reopens the returned structured addres
     keyword: `${term} 本則`,
     limit: 1,
   });
+  expect(seen.map((url) => url.pathname)).toEqual([`/api/2/law_data/${actId}`]);
   expectJsonResult(first, {
     groups: [],
     count: 1,
@@ -129,7 +134,13 @@ it('pages unique operative paragraphs and reopens the returned structured addres
       ],
     },
   });
-  expect(fetchMock).toHaveBeenCalledTimes(3);
+  expect(fetchMock).toHaveBeenCalledTimes(4);
+  expect(seen.map((url) => url.pathname)).toEqual([
+    `/api/2/law_data/${actId}`,
+    `/api/2/law_data/${pinned}`,
+    `/api/2/law_revisions/${actId}`,
+    `/api/2/law_data/${pinned}`,
+  ]);
 });
 
 it('uses the dated revision and keeps version metadata on zero matches', async () => {
@@ -279,9 +290,17 @@ it('pages standalone paragraphs, captions, and inline list and table matches in 
     '<Article Num="2"><ArticleCaption>（給付額の特例）</ArticleCaption><ArticleTitle>第二条</ArticleTitle><Paragraph><ParagraphSentence><Sentence>給付額の計算</Sentence></ParagraphSentence></Paragraph></Article></MainProvision>' +
     `<SupplProvision AmendLawNum="令和八年法律第一号">${paragraph(1, sentence('給付額の経過措置'))}</SupplProvision>` +
     '<AppdxTable><TableStruct><Table><TableRow><TableColumn>給付額の別表</TableColumn></TableRow></Table></TableStruct></AppdxTable>';
-  stubFetch(() => Response.json(wireText(xml, fresh)));
+  const seen: URL[] = [];
+  stubFetch((url) => {
+    seen.push(url);
+    if (url.pathname === `/api/2/law_revisions/${actId}`) {
+      return Response.json({ law_info: current.law_info, revisions: [current.revision_info] });
+    }
+    return Response.json(wireText(xml, fresh));
+  });
   const query = { law_revision_id: fresh, keyword: '給付額', limit: 2 };
   const first = await runToolContract(searchText, query);
+  expect(seen.every((url) => !url.pathname.startsWith('/api/2/law_revisions/'))).toBe(true);
   expectJsonResult(first, {
     next_offset: 2,
     scoped: {

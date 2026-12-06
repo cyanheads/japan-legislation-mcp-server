@@ -15,6 +15,7 @@ import {
   rawLawInfoSchema,
   rawRevisionSchema,
   revisionIdSchema,
+  type UpcomingRevision,
 } from '@/services/egov/types.js';
 import { LawIndex } from './law-index.js';
 import { downloadFormats, downloadUrl, type Figure, figureUrl, parseLawXml } from './law-xml.js';
@@ -209,4 +210,53 @@ export async function document(input: VersionInput, callerSignal: AbortSignal) {
     downloads: downloadFormats.map((format) => ({ format, url: downloadUrl(format, revisionId) })),
     attribution,
   };
+}
+
+const upcomingRevisionsTimeoutMs = 5_000;
+
+/**
+ * Look up law-level UnEnforced revisions ordered after the served revision (earliest first).
+ * Degrades best-effort on history misses, upstream failures, or a local timeout while always
+ * propagating caller aborts.
+ */
+export async function upcomingRevisions(
+  lawId: string,
+  revisionId: string,
+  callerSignal: AbortSignal,
+): Promise<UpcomingRevision[] | undefined> {
+  callerSignal.throwIfAborted();
+  const localSignal = AbortSignal.any([
+    callerSignal,
+    AbortSignal.timeout(upcomingRevisionsTimeoutMs),
+  ]);
+  let history: Awaited<ReturnType<typeof revisions>>;
+  try {
+    history = await revisions(lawId, localSignal);
+  } catch (error) {
+    if (callerSignal.aborted) throw error;
+    return undefined;
+  }
+  callerSignal.throwIfAborted();
+  if (!history.found) return undefined;
+  const servedIndex = history.revisions.findIndex((row) => row.law_revision_id === revisionId);
+  if (servedIndex <= 0) return undefined;
+  const upcoming = history.revisions
+    .slice(0, servedIndex)
+    .filter((row) => row.current_revision_status === 'UnEnforced')
+    .reverse()
+    .map(
+      (row): UpcomingRevision => ({
+        law_revision_id: row.law_revision_id,
+        ...(row.amendment_law_num && { amendment_law_num: row.amendment_law_num }),
+        ...(row.amendment_law_title && { amendment_law_title: row.amendment_law_title }),
+        ...(row.amendment_enforcement_date && {
+          amendment_enforcement_date: row.amendment_enforcement_date,
+        }),
+        ...(row.amendment_scheduled_enforcement_date && {
+          amendment_scheduled_enforcement_date: row.amendment_scheduled_enforcement_date,
+        }),
+        ...(row.enforcement_date_placeholder && { enforcement_date_placeholder: true as const }),
+      }),
+    );
+  return upcoming.length ? upcoming : undefined;
 }

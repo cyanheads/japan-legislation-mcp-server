@@ -39,14 +39,20 @@ let law: typeof getLaw;
 
 function stubLawBody(body: string) {
   const metadata = wireLaw(lawId, 'Act', '新制度法');
-  stubFetch(() =>
-    Response.json({
+  stubFetch((url) => {
+    if (url.pathname === `/api/2/law_revisions/${lawId}`) {
+      return Response.json({
+        law_info: metadata.law_info,
+        revisions: [metadata.revision_info],
+      });
+    }
+    return Response.json({
       ...metadata,
       law_full_text: Buffer.from(
         `<Law><LawNum>${metadata.law_info.law_num}</LawNum><LawBody>${body}</LawBody></Law>`,
       ).toString('base64'),
-    }),
-  );
+    });
+  });
 }
 
 beforeEach(async () => {
@@ -290,4 +296,121 @@ it('reads the whole law for explicit text without a part and only applies outlin
     'units',
     law.output.parse(text.structuredContent).units,
   );
+});
+
+it('selects amendment 附則 by amending law number across dated, undated, Arabic, Gregorian, double-era, Jinjiin, and verbatim forms', async () => {
+  stubLawBody(`
+<MainProvision><Article Num="1"><ArticleTitle>第一条</ArticleTitle><Paragraph Num="1"><ParagraphSentence><Sentence>本則。</Sentence></ParagraphSentence></Paragraph></Article></MainProvision>
+<SupplProvision><SupplProvisionLabel>附則</SupplProvisionLabel><Paragraph Num="1"><ParagraphSentence><Sentence>制定附則。</Sentence></ParagraphSentence></Paragraph></SupplProvision>
+<SupplProvision AmendLawNum="令和八年六月二四日法律第四五号"><SupplProvisionLabel>附則</SupplProvisionLabel><Article Num="1"><ArticleTitle>第一条</ArticleTitle><Paragraph Num="1"><ParagraphSentence><Sentence>令和八年改正経過措置。</Sentence></ParagraphSentence></Paragraph></Article></SupplProvision>
+<SupplProvision AmendLawNum="平成一二年八月一四日　平成一三年厚生労働省令第二号"><SupplProvisionLabel>附則</SupplProvisionLabel><Paragraph Num="1"><ParagraphSentence><Sentence>中央省庁再編経過措置。</Sentence></ParagraphSentence></Paragraph></SupplProvision>
+<SupplProvision AmendLawNum="平成一二年三月三一日人事院規則一―一―二"><SupplProvisionLabel>附則</SupplProvisionLabel><Paragraph Num="1"><ParagraphSentence><Sentence>人事院規則経過措置。</Sentence></ParagraphSentence></Paragraph></SupplProvision>
+<SupplProvision AmendLawNum="平成一二年八月一四日　平成一三年人事院規則一―一―二"><SupplProvisionLabel>附則</SupplProvisionLabel><Paragraph Num="1"><ParagraphSentence><Sentence>中央省庁再編人事院規則経過措置。</Sentence></ParagraphSentence></Paragraph></SupplProvision>
+<SupplProvision AmendLawNum="平成三一年四月一日法律第一号"><SupplProvisionLabel>附則</SupplProvisionLabel><Paragraph Num="1"><ParagraphSentence><Sentence>平成最終年改正。</Sentence></ParagraphSentence></Paragraph></SupplProvision>
+<SupplProvision AmendLawNum="令和元年五月一日法律第一号"><SupplProvisionLabel>附則</SupplProvisionLabel><Paragraph Num="1"><ParagraphSentence><Sentence>令和元年改正。</Sentence></ParagraphSentence></Paragraph></SupplProvision>
+<SupplProvision AmendLawNum="令和七年三月三一日法律第一〇号"><SupplProvisionLabel>附則</SupplProvisionLabel><Paragraph Num="1"><ParagraphSentence><Sentence>重複一。</Sentence></ParagraphSentence></Paragraph></SupplProvision>
+<SupplProvision AmendLawNum="令和七年法律第十号"><SupplProvisionLabel>附則</SupplProvisionLabel><Paragraph Num="1"><ParagraphSentence><Sentence>重複二。</Sentence></ParagraphSentence></Paragraph></SupplProvision>
+<SupplProvision AmendLawNum="特殊改正表記（特例）"><SupplProvisionLabel>附則</SupplProvisionLabel><Paragraph Num="1"><ParagraphSentence><Sentence>特殊表記経過措置。</Sentence></ParagraphSentence></Paragraph></SupplProvision>
+`);
+
+  // Dated, undated, Arabic, and Gregorian forms all resolve to SupplProvision[2] in text and outline views
+  const targetSelector = `${root}/SupplProvision[2]`;
+  for (const part of [
+    '令和八年法律第四十五号',
+    '令和八年六月二四日法律第四五号',
+    '令和8年法律第45号',
+    '2026年法律第45号',
+  ]) {
+    expectJsonResult(await runToolContract(law, { ...query, part }), {
+      found: true,
+      view: 'text',
+      selection: { part, selector: targetSelector, include_amendment_suppl: true },
+      units: [
+        { selector: targetSelector, markdown: expect.stringContaining('令和八年改正経過措置。') },
+      ],
+    });
+    expectJsonResult(await runToolContract(law, { ...query, part, view: 'outline' }), {
+      found: true,
+      view: 'outline',
+      selection: { part, selector: targetSelector, include_amendment_suppl: true },
+      outline: [{ selector: `${targetSelector}/Article[1]`, label: '第一条' }],
+    });
+  }
+
+  // Central Government Reform double-era AmendLawNum resolves by both official H13 number and full verbatim form
+  const reformSelector = `${root}/SupplProvision[3]`;
+  for (const part of [
+    '平成十三年厚生労働省令第二号',
+    '平成13年厚生労働省令第2号',
+    '2001年厚生労働省令第2号',
+    '平成一二年八月一四日　平成一三年厚生労働省令第二号',
+  ]) {
+    expectJsonResult(await runToolContract(law, { ...query, part }), {
+      found: true,
+      selection: { selector: reformSelector, include_amendment_suppl: true },
+      units: [{ markdown: expect.stringContaining('中央省庁再編経過措置。') }],
+    });
+  }
+
+  // Jinjiin rule resolves across dated/undated/Arabic/Gregorian
+  const jinjiinSelector = `${root}/SupplProvision[4]`;
+  for (const part of ['平成十二年人事院規則一―一―二', '2000年人事院規則1-1-2']) {
+    expectJsonResult(await runToolContract(law, { ...query, part }), {
+      found: true,
+      selection: { selector: jinjiinSelector, include_amendment_suppl: true },
+    });
+  }
+
+  // Double-era Jinjiin rule strips leading promulgation date even though full string does not parse directly
+  const doubleEraJinjiinSelector = `${root}/SupplProvision[5]`;
+  for (const part of [
+    '平成十三年人事院規則一―一―二',
+    '平成13年人事院規則1-1-2',
+    '2001年人事院規則1-1-2',
+    '平成一二年八月一四日　平成一三年人事院規則一―一―二',
+  ]) {
+    expectJsonResult(await runToolContract(law, { ...query, part }), {
+      found: true,
+      selection: { selector: doubleEraJinjiinSelector, include_amendment_suppl: true },
+      units: [{ markdown: expect.stringContaining('中央省庁再編人事院規則経過措置。') }],
+    });
+  }
+
+  // Transition year distinguishes eras while Gregorian returns both candidates
+  expectJsonResult(await runToolContract(law, { ...query, part: '平成31年法律第1号' }), {
+    found: true,
+    selection: { selector: `${root}/SupplProvision[6]` },
+  });
+  expectJsonResult(await runToolContract(law, { ...query, part: '令和元年法律第1号' }), {
+    found: true,
+    selection: { selector: `${root}/SupplProvision[7]` },
+  });
+  expectJsonResult(await runToolContract(law, { ...query, part: '2019年法律第1号' }), {
+    found: false,
+    candidate_selectors: [`${root}/SupplProvision[6]`, `${root}/SupplProvision[7]`],
+  });
+
+  // Duplicate matches return candidate_selectors
+  expectJsonResult(await runToolContract(law, { ...query, part: '令和七年法律第十号' }), {
+    found: false,
+    candidate_selectors: [`${root}/SupplProvision[8]`, `${root}/SupplProvision[9]`],
+  });
+
+  // Unparseable AmendLawNum falls back to normalized exact match
+  expectJsonResult(await runToolContract(law, { ...query, part: '特殊改正表記（特例）' }), {
+    found: true,
+    selection: { selector: `${root}/SupplProvision[10]`, include_amendment_suppl: true },
+  });
+
+  // Valid absent law number returns found: false (not invalid_part)
+  const absent = await runToolContract(law, { ...query, part: '令和九年法律第九十九号' });
+  expectJsonResult(absent, { found: false });
+  expect(absent.structuredContent).not.toHaveProperty('candidate_selectors');
+
+  // Malformed part still throws invalid_part
+  const malformed = await runToolContract(law, { ...query, part: '令和八年' });
+  expectError(malformed, JsonRpcErrorCode.ValidationError, 'Call jplaw_get_law without part');
+  expect(malformed.structuredContent).toMatchObject({
+    error: { data: { reason: 'invalid_part' } },
+  });
 });
