@@ -61,7 +61,9 @@ it.each([
   ['provision_addresses', '第三条の二', '4_3_2'],
   ['provision_addresses', '第二条第三号の二', '"item": "3_2"'],
   ['provision_addresses', '第二条第三号の二', 'decimal string such as "3" or "３"'],
-  ['coverage', '2017-04-01', 'Earliest supported historical date'],
+  ['provision_addresses', '第二条第一項第三十号イ（１）ただし書', 'qualifier'],
+  ['coverage', '2017-04-01', 'upcoming_revisions'],
+  ['coverage', '一部改正法', 'jplaw_get_law part'],
   ['upstream_errors', '404001', 'Restart at offset 0'],
 ] as const)('returns reference entries for %s', async (topic, code, fragment) => {
   const result = await runToolContract(listReference, { topic });

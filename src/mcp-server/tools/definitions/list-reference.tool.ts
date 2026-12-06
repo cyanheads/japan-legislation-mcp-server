@@ -109,6 +109,12 @@ const reference: Record<z.infer<typeof topicSchema>, Entry[]> = {
         'To select a specific supplement, use the 1-based occurrence reported by jplaw_get_law.',
     },
     {
+      code: '第二条第一項第三十号イ（１）ただし書',
+      label: 'Sub-item markers and clause qualifiers in citations',
+      detail:
+        'jplaw_lookup_citation recognizes sub-item markers after 号 (single Iroha katakana such as イ and parenthesized numerals, kanji, Roman, katakana, or Latin markers such as （１）, （一）, （ｉ）, （イ）, （ａ）) and clause qualifiers (本文, ただし書/ただし書き/但書/但し書/但し書き, 前段, 中段, 後段, 柱書/柱書き, 各号, 各号列記以外の部分). It returns the enclosing 条/項/号 in provision and the trimmed suffix in qualifier; pass provision to jplaw_get_provision and locate the qualifier in its text.',
+    },
+    {
       code: '38:84',
       label: 'Deleted range from article 38 to article 84',
       detail:
@@ -142,13 +148,13 @@ const reference: Record<z.infer<typeof topicSchema>, Entry[]> = {
       code: coverageFloor,
       label: 'Earliest supported historical date',
       detail:
-        'Coverage starts with the revision in force on this date, which can carry an earlier date. Coverage of later laws begins with their first available revision. Future revisions may be available and are marked UnEnforced. A future asof places a revision whose enforcement date is not yet fixed at e-Gov’s placeholder date, marked enforcement_date_placeholder.',
+        'Coverage starts with the revision in force on this date, which can carry an earlier date. Coverage of later laws begins with their first available revision. Future revisions may be available and are marked UnEnforced; jplaw_get_law and jplaw_get_provision list law-level later UnEnforced revisions in upcoming_revisions when available. A future asof places a revision whose enforcement date is not yet fixed at e-Gov’s placeholder date, marked enforcement_date_placeholder.',
     },
     {
       code: '一部改正法',
       label: 'Amending Acts',
       detail:
-        'Pass an amendment_law_id from jplaw_list_revisions to jplaw_search_laws with status all to include every repeal status. Read the amendment 附則 in jplaw_get_law. e-Gov may omit the amending Act as a standalone document.',
+        'Pass an Act number such as 令和8年法律第60号 to jplaw_lookup_citation to confirm amending_act.amendment_law_id even when e-Gov omits the Act as a standalone document. Pass an amendment_law_id from jplaw_lookup_citation or jplaw_list_revisions to jplaw_search_laws with status all to include every repeal status; without asof, e-Gov omits revisions not yet in force, so set asof on or after an expected enforcement date to include UnEnforced revisions. Pass the amending law number directly as jplaw_get_law part to read that amendment 附則.',
     },
   ],
   upstream_errors: [

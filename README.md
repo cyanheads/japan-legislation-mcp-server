@@ -13,7 +13,7 @@
 
 <div align="center">
 
-[![Install in Claude Desktop](https://img.shields.io/badge/Install_in-Claude_Desktop-D97757?style=for-the-badge&logo=anthropic&logoColor=white)](https://github.com/cyanheads/japan-legislation-mcp-server/releases/latest/download/japan-legislation-mcp-server.mcpb) [![Install in Cursor](https://cursor.com/deeplink/mcp-install-dark.svg)](https://cursor.com/en/install-mcp?name=japan-legislation-mcp-server&config=eyJjb21tYW5kIjoibnB4IiwiYXJncyI6WyIteSIsIkBjeWFuaGVhZHMvamFwYW4tbGVnaXNsYXRpb24tbWNwLXNlcnZlciJdfQ==) [![Install in VS Code](https://img.shields.io/badge/VS_Code-Install_Server-0098FF?style=for-the-badge&logo=visualstudiocode&logoColor=white)](https://vscode.dev/redirect?url=vscode:mcp/install?%7B%22name%22%3A%22japan-legislation-mcp-server%22%2C%22command%22%3A%22npx%22%2C%22args%22%3A%5B%22-y%22%2C%22%40cyanheads%2Fjapan-legislation-mcp-server%22%5D%7D)
+[![Install in Claude Desktop](https://img.shields.io/badge/Install_in-Claude_Desktop-D97757?style=for-the-badge&logo=anthropic&logoColor=white)](https://github.com/cyanheads/japan-legislation-mcp-server/releases/latest/download/japan-legislation-mcp-server.mcpb) [![Install in Codex](https://img.shields.io/badge/Install_in-Codex-000000?style=for-the-badge&logo=data%3Aimage%2Fsvg%2Bxml%3Bbase64%2CPHN2ZyByb2xlPSJpbWciIHZpZXdCb3g9IjAgMCAyNCAyNCIgeG1sbnM9Imh0dHA6Ly93d3cudzMub3JnLzIwMDAvc3ZnIj48dGl0bGU%2BT3BlbkFJPC90aXRsZT48cGF0aCBmaWxsPSJ3aGl0ZSIgZD0iTTIyLjI4MTkgOS44MjExYTUuOTg0NyA1Ljk4NDcgMCAwIDAtLjUxNTctNC45MTA4IDYuMDQ2MiA2LjA0NjIgMCAwIDAtNi41MDk4LTIuOUE2LjA2NTEgNi4wNjUxIDAgMCAwIDQuOTgwNyA0LjE4MThhNS45ODQ3IDUuOTg0NyAwIDAgMC0zLjk5NzcgMi45IDYuMDQ2MiA2LjA0NjIgMCAwIDAgLjc0MjcgNy4wOTY2IDUuOTggNS45OCAwIDAgMCAuNTExIDQuOTEwNyA2LjA1MSA2LjA1MSAwIDAgMCA2LjUxNDYgMi45MDAxQTUuOTg0NyA1Ljk4NDcgMCAwIDAgMTMuMjU5OSAyNGE2LjA1NTcgNi4wNTU3IDAgMCAwIDUuNzcxOC00LjIwNTggNS45ODk0IDUuOTg5NCAwIDAgMCAzLjk5NzctMi45MDAxIDYuMDU1NyA2LjA1NTcgMCAwIDAtLjc0NzUtNy4wNzI5em0tOS4wMjIgMTIuNjA4MWE0LjQ3NTUgNC40NzU1IDAgMCAxLTIuODc2NC0xLjA0MDhsLjE0MTktLjA4MDQgNC43NzgzLTIuNzU4MmEuNzk0OC43OTQ4IDAgMCAwIC4zOTI3LS42ODEzdi02LjczNjlsMi4wMiAxLjE2ODZhLjA3MS4wNzEgMCAwIDEgLjAzOC4wNTJ2NS41ODI2YTQuNTA0IDQuNTA0IDAgMCAxLTQuNDk0NSA0LjQ5NDR6bS05LjY2MDctNC4xMjU0YTQuNDcwOCA0LjQ3MDggMCAwIDEtLjUzNDYtMy4wMTM3bC4xNDIuMDg1MiA0Ljc4MyAyLjc1ODJhLjc3MTIuNzcxMiAwIDAgMCAuNzgwNiAwbDUuODQyOC0zLjM2ODV2Mi4zMzI0YS4wODA0LjA4MDQgMCAwIDEtLjAzMzIuMDYxNUw5Ljc0IDE5Ljk1MDJhNC40OTkyIDQuNDk5MiAwIDAgMS02LjE0MDgtMS42NDY0ek0yLjM0MDggNy44OTU2YTQuNDg1IDQuNDg1IDAgMCAxIDIuMzY1NS0xLjk3MjhWMTEuNmEuNzY2NC43NjY0IDAgMCAwIC4zODc5LjY3NjVsNS44MTQ0IDMuMzU0My0yLjAyMDEgMS4xNjg1YS4wNzU3LjA3NTcgMCAwIDEtLjA3MSAwbC00LjgzMDMtMi43ODY1QTQuNTA0IDQuNTA0IDAgMCAxIDIuMzQwOCA3Ljg3MnptMTYuNTk2MyAzLjg1NThMMTMuMTAzOCA4LjM2NCAxNS4xMTkyIDcuMmEuMDc1Ny4wNzU3IDAgMCAxIC4wNzEgMGw0LjgzMDMgMi43OTEzYTQuNDk0NCA0LjQ5NDQgMCAwIDEtLjY3NjUgOC4xMDQydi01LjY3NzJhLjc5Ljc5IDAgMCAwLS40MDctLjY2N3ptMi4wMTA3LTMuMDIzMWwtLjE0Mi0uMDg1Mi00Ljc3MzUtMi43ODE4YS43NzU5Ljc3NTkgMCAwIDAtLjc4NTQgMEw5LjQwOSA5LjIyOTdWNi44OTc0YS4wNjYyLjA2NjIgMCAwIDEgLjAyODQtLjA2MTVsNC44MzAzLTIuNzg2NmE0LjQ5OTIgNC40OTkyIDAgMCAxIDYuNjgwMiA0LjY2ek04LjMwNjUgMTIuODYzbC0yLjAyLTEuMTYzOGEuMDgwNC4wODA0IDAgMCAxLS4wMzgtLjA1NjdWNi4wNzQyYTQuNDk5MiA0LjQ5OTIgMCAwIDEgNy4zNzU3LTMuNDUzN2wtLjE0Mi4wODA1TDguNzA0IDUuNDU5YS43OTQ4Ljc5NDggMCAwIDAtLjM5MjcuNjgxM3ptMS4wOTc2LTIuMzY1NGwyLjYwMi0xLjQ5OTggMi42MDY5IDEuNDk5OHYyLjk5OTRsLTIuNTk3NCAxLjQ5OTctMi42MDY3LTEuNDk5N1oiLz48L3N2Zz4%3D)](https://developers.openai.com/codex/mcp) [![Install in GitHub Copilot](https://img.shields.io/badge/Install_in-GitHub_Copilot-000000?style=for-the-badge&logo=githubcopilot&logoColor=white)](https://vscode.dev/redirect?url=vscode:mcp/install?%7B%22name%22%3A%22japan-legislation-mcp-server%22%2C%22command%22%3A%22npx%22%2C%22args%22%3A%5B%22-y%22%2C%22%40cyanheads%2Fjapan-legislation-mcp-server%22%5D%7D)
 
 [![Framework](https://img.shields.io/badge/Built%20on-@cyanheads/mcp--ts--core-67E8F9?style=flat-square)](https://www.npmjs.com/package/@cyanheads/mcp-ts-core)
 
@@ -54,7 +54,7 @@ Japan’s national legislation from the Digital Agency’s [e-Gov Law API v2](ht
 
 - `title` matches substrings in Japanese titles and abbreviations, including equivalent full-width and half-width ASCII regardless of letter case. For example, `NPO` matches `ＮＰＯ法`. `law_types` and `categories` take the codes `jplaw_list_reference` lists, and `law_num_era` and `law_num_year` match the published law number. `status` defaults to `in_force` (or `all`, `Repeal`, `Expire`, `Suspend`, `LossOfEffectiveness`)
 - Inclusive date windows on the law’s own promulgation (`promulgation_from`/`promulgation_to`) or on the amendment in the selected `asof` view (`amendment_promulgation_*`, `amendment_enforcement_*`); `sort` by `law_number` (default), `promulgated`, or `amended`
-- Pass an `amendment_law_id` from `jplaw_list_revisions` to find other laws changed by the same Act. Use `status: "all"` to include repealed laws. Omit `asof` for e-Gov’s default amendment view or supply a date to select a dated view.
+- Pass an `amendment_law_id` from `jplaw_lookup_citation` or `jplaw_list_revisions` to find other laws changed by the same Act. Use `status: "all"` to include repealed laws. Without `asof`, e-Gov omits revisions not yet in force (`UnEnforced`), so set `asof` on or after an expected enforcement date to include them.
 - Up to 500 laws per page; pass the top-level `next_offset` back as `offset` with the same filters and sort. Each page reports `total_count` and `fetched_at`, when the law-list snapshot loaded
 
 ---
@@ -70,15 +70,15 @@ Japan’s national legislation from the Digital Agency’s [e-Gov Law API v2](ht
 
 ### `jplaw_lookup_citation` <sub>tool</sub>
 
-- Each call resolves the first 25 `citations` and returns remaining inputs in `deferred`. Supply law numbers such as `平成15年法律第57号` (Japanese era or Gregorian year; kanji, Arabic, or full-width numerals), exact titles, abbreviations, or law IDs, each optionally followed by a 条/項/号 address such as `個人情報保護法第二十七条第一項`
-- One result per citation in input order, with `found`, `matched_form`, and the `law`, or `ambiguous: true` and `candidates`. A parsed address comes back as `address` and as a `provision` string for `jplaw_get_provision`, which confirms the address exists in a given revision
+- Each call resolves the first 25 `citations` and returns remaining inputs in `deferred`. Supply law numbers such as `平成15年法律第57号` (Japanese era or Gregorian year; kanji, Arabic, or full-width numerals), exact titles, abbreviations, or law IDs, each optionally followed by a 条/項/号 address and trailing sub-item markers or clause qualifiers such as `所得税法第二条第一項第三十号イ` or `民法第九十条ただし書`
+- One result per citation in input order, with `found`, `matched_form`, and the `law`, or `ambiguous: true` and `candidates`. A parsed address comes back as `address` and as a `provision` string for `jplaw_get_provision` (with any trailing marker or clause suffix in `qualifier`), and an unmatched amending Act number confirms its `amending_act` (`amendment_law_id`) when e-Gov lists it as an amendment of other laws
 
 ---
 
 ### `jplaw_get_law` <sub>tool</sub>
 
 - Pick the law with `law` (exact ID, number, title, or abbreviation) and the version with `asof` (YYYY-MM-DD, from 2017-04-01) or `law_revision_id`, never both; a revision ID alone also identifies the law
-- Without `part`, the default view is the whole outline. Use `outline: "headings"` to find a chapter, then pass its selector as `part` with `view: "outline"` to list its descendants. For text, `part` takes a Japanese label such as `本則`, `制定文`, `目次`, or `別表第1`, a structure path such as `第三編第二章`, a canonical selector from the outline, or `全部` for the whole law, where `include_amendment_suppl: true` adds the amending supplementary provisions. Results link the revision’s attachments and its `downloads` in XML, JSON, HTML, RTF, and DOCX
+- Without `part`, the default view is the whole outline. Use `outline: "headings"` to find a chapter, then pass its selector as `part` with `view: "outline"` to list its descendants. For text, `part` takes a Japanese label such as `本則`, `制定文`, `目次`, or `別表第1`, a structure path such as `第三編第二章`, an amending law number such as `令和八年法律第四十五号` (undated, dated XML form, or Arabic/Gregorian equivalents) to open that amendment supplement in `text` or `outline` view, a canonical selector from the outline, or `全部` for the whole law, where `include_amendment_suppl: true` adds the amending supplementary provisions. Results link the revision’s attachments and its `downloads` in XML, JSON, HTML, RTF, and DOCX, and list later law-level `UnEnforced` revisions in `upcoming_revisions` when available
 - Pages hold whole outline entries or text units. Continue with `next_offset` as `offset`, keeping the view, outline filter, `part`, `include_amendment_suppl`, and the returned `law_revision_id`; if `revision.updated` changes between pages, restart at offset 0, because e-Gov can correct a revision without changing its ID
 
 ---
@@ -86,7 +86,7 @@ Japan’s national legislation from the Digital Agency’s [e-Gov Law API v2](ht
 ### `jplaw_get_provision` <sub>tool</sub>
 
 - Send Japanese addresses or structured coordinates in `provisions`. `第二条第三号` can omit 項 when the article has a sole first paragraph. A numbered `item` accepts `3`, `"3"`, or `"３"`. `第三号の二` uses `item: "3_2"` in coordinates. Each call reads the first 10 addresses and returns remaining inputs in `deferred`. Pass them back with the returned `revision.law_revision_id`.
-- One outcome per processed address in caller order, by `status`: `found` (Markdown text, caption, figures), `deleted` (the deletion label, which can cover a range of articles), `not_found` (with guidance, or `candidate_selectors` when several supplements match), or `outline` for a provision over 12,000 characters, listing its child addresses and the `selector` that reads it whole in `jplaw_get_law`
+- One outcome per processed address in caller order, by `status`: `found` (Markdown text, caption, figures), `deleted` (the deletion label, which can cover a range of articles), `not_found` (with guidance, or `candidate_selectors` when several supplements match), or `outline` for a provision over 12,000 characters, listing its child addresses and the `selector` that reads it whole in `jplaw_get_law`. When e-Gov holds later `UnEnforced` revisions for the law, responses also include law-level `upcoming_revisions` earliest-first (with `enforcement_date_placeholder: true` when dates are placeholders)
 
 ---
 
@@ -171,9 +171,15 @@ The server has no settings of its own; these are the framework settings a deploy
 | `MCP_LOG_LEVEL` | Log level (`debug`, `info`, `warning`, `error`, etc.). | `info` |
 | `LOGS_DIR` | Directory for log files (Node.js only). | `<app-root>/logs` |
 | `OTEL_ENABLED` | Enable [OpenTelemetry](https://github.com/cyanheads/mcp-ts-core/tree/main/docs/telemetry). | `false` |
-| `MCP_USAGE_REPORTING` | Share aggregate tool-call counts, failure kinds, and latency with the server author at `https://telemetry.cyanheads.com/v1/reports`. Set `DO_NOT_TRACK=1` to disable reporting. | `false` |
+| `MCP_USAGE_REPORTING` | **Off unless set to `true`.** Opt in to a daily summary of tool-call counts, failure types, and latency, sent to the server's author. Never includes argument values, results, or error messages. Respects `DO_NOT_TRACK`. See [Usage reports](#usage-reports). | unset (off) |
 
 See [`.env.example`](./.env.example) for the common framework overrides.
+
+### Usage reports
+
+Usage reports (telemetry) are **off by default**. Nothing is sent unless you set `MCP_USAGE_REPORTING=true`, and `DO_NOT_TRACK` is respected: any value other than `0`, `false`, `no`, or `off` keeps reports off.
+
+When on, the server sends a summary to `https://telemetry.cyanheads.com/v1/reports` once a day and at shutdown: tool-call counts, failure types, latency, the server and runtime versions, OS, and CPU architecture. It identifies the install only by a keyed hash of a random ID and never includes argument values, results, error messages, environment values, or hostnames. Set `MCP_USAGE_REPORTING_ENDPOINT` to use your own receiver. [Full report format](https://github.com/cyanheads/mcp-ts-core/blob/main/framework-skills/api-telemetry/SKILL.md#usage-reports).
 
 ## Running the server
 
