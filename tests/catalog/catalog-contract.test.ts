@@ -4,13 +4,14 @@
  */
 
 import { setImmediate } from 'node:timers/promises';
-import { JsonRpcErrorCode } from '@cyanheads/mcp-ts-core/errors';
+import { JsonRpcErrorCode, serviceUnavailable } from '@cyanheads/mcp-ts-core/errors';
 import { runToolContract } from '@cyanheads/mcp-ts-core/testing';
 import { afterEach, beforeEach, expect, it, vi } from 'vitest';
 import { type input, z } from 'zod';
 import type { listRevisions } from '@/mcp-server/tools/definitions/list-revisions.tool.js';
 import type { lookupCitation } from '@/mcp-server/tools/definitions/lookup-citation.tool.js';
 import type { searchLaws } from '@/mcp-server/tools/definitions/search-laws.tool.js';
+import { EgovError } from '@/services/egov/egov-client.js';
 import {
   type CallToolResult,
   expectError,
@@ -158,6 +159,7 @@ beforeEach(async () => {
 afterEach(() => {
   vi.restoreAllMocks();
   vi.unstubAllGlobals();
+  vi.useRealTimers();
 });
 
 it('advertises the 500-row effective limit through the SDK input schema', () => {
@@ -785,11 +787,20 @@ it.each([undefined, amendmentId])(
       expect(laws[0]).toMatchObject({ law: { law_id: secondId } });
       expect(laws[499]).toMatchObject({ law: { law_id: '501AC0000000500' } });
     }
-    expect(exact.structuredContent).not.toHaveProperty('notice');
-    expect(clamped.structuredContent).toHaveProperty(
-      'notice',
-      'The requested limit was reduced to 500.',
-    );
+    if (id) {
+      expect(exact.structuredContent).toHaveProperty('notice', expect.stringContaining('asof'));
+      expect(clamped.structuredContent).toHaveProperty(
+        'notice',
+        expect.stringContaining('The requested limit was reduced to 500.'),
+      );
+      expect(clamped.structuredContent).toHaveProperty('notice', expect.stringContaining('asof'));
+    } else {
+      expect(exact.structuredContent).not.toHaveProperty('notice');
+      expect(clamped.structuredContent).toHaveProperty(
+        'notice',
+        'The requested limit was reduced to 500.',
+      );
+    }
     expectSuccess(await runToolContract(search, { ...filter, limit: 501, offset: 500 }), {
       laws: [{ law: { law_id: '501AC0000000501' } }],
       count: 1,
@@ -1063,4 +1074,1183 @@ it('renders upstream query rejection and recovery for every catalog tool', async
     expect(responseText(result)).not.toContain('非公開の上流メッセージ');
   }
   expect(fetchMock).toHaveBeenCalledTimes(4);
+});
+
+/** Route stubbed e-Gov fetches by URL pathname/origin without assertions inside the responder. */
+function routeEgovFetch(handler: (url: URL, init?: RequestInit) => Response | Promise<Response>) {
+  const requests: URL[] = [];
+  const fetchMock = vi.fn((input: URL | string, init?: RequestInit) => {
+    const target = new URL(input);
+    requests.push(target);
+    if (target.origin !== 'https://laws.e-gov.go.jp') {
+      return Response.json({ code: '404004', message: 'unexpected origin' }, { status: 404 });
+    }
+    return handler(target, init);
+  });
+  vi.stubGlobal('fetch', fetchMock);
+  return { fetchMock, requests };
+}
+
+/** Live e-Gov `/api/2/laws?amendment_law_id=...&asof=9999-12-31&limit=1` response captures. */
+const capturedAmendment508_60 = {
+  total_count: 9,
+  count: 1,
+  next_offset: 1,
+  laws: [
+    {
+      law_info: {
+        law_type: 'Act',
+        law_id: '314AC0000000073',
+        law_num: '昭和十四年法律第七十三号',
+        law_num_era: 'Showa',
+        law_num_year: 14,
+        law_num_type: 'Act',
+        law_num_num: '073',
+        promulgation_date: '1939-04-06',
+      },
+      revision_info: {
+        law_revision_id: '314AC0000000073_20270401_508AC0000000060',
+        law_type: 'Act',
+        law_title: '船員保険法',
+        law_title_kana: 'せんいんほけんほう',
+        abbrev: null,
+        category: '社会保険',
+        updated: '2026-10-09T15:01:29+09:00',
+        amendment_promulgate_date: '2026-07-17',
+        amendment_enforcement_date: '2027-04-01',
+        amendment_enforcement_comment: null,
+        amendment_scheduled_enforcement_date: null,
+        amendment_law_id: '508AC0000000060',
+        amendment_law_title: '労働者災害補償保険法等の一部を改正する法律',
+        amendment_law_title_kana: null,
+        amendment_law_num: '令和八年法律第六十号',
+        amendment_type: '3',
+        repeal_status: 'None',
+        repeal_date: null,
+        remain_in_force: false,
+        mission: 'New',
+        current_revision_status: 'UnEnforced',
+      },
+      current_revision_info: {
+        law_revision_id: '314AC0000000073_20261001_507AC0000000087',
+        current_revision_status: 'CurrentEnforced',
+      },
+    },
+  ],
+};
+
+const capturedAmendment508_87 = {
+  total_count: 1,
+  count: 1,
+  laws: [
+    {
+      law_info: {
+        law_type: 'Act',
+        law_id: '348AC0000000111',
+        law_num: '昭和四十八年法律第百十一号',
+        law_num_era: 'Showa',
+        law_num_year: 48,
+        law_num_type: 'Act',
+        law_num_num: '111',
+        promulgation_date: '1973-10-05',
+      },
+      revision_info: {
+        law_revision_id: '348AC0000000111_20270401_508AC0000000087',
+        law_type: 'Act',
+        law_title: '公害健康被害の補償等に関する法律',
+        abbrev: '公健法',
+        category: '環境保全',
+        updated: '2026-11-20T10:06:36+09:00',
+        amendment_promulgate_date: '2026-11-20',
+        amendment_enforcement_date: '2027-04-01',
+        amendment_enforcement_comment: null,
+        amendment_scheduled_enforcement_date: null,
+        amendment_law_id: '508AC0000000087',
+        amendment_law_title: '公害健康被害の補償等に関する法律の一部を改正する法律',
+        amendment_law_num: '令和八年法律第八十七号',
+        repeal_status: 'None',
+        repeal_date: null,
+        remain_in_force: false,
+        current_revision_status: 'UnEnforced',
+      },
+      current_revision_info: {
+        law_revision_id: '348AC0000000111_20250601_504AC0000000068',
+        current_revision_status: 'CurrentEnforced',
+      },
+    },
+  ],
+};
+
+const capturedAmendment508_77_rep = {
+  total_count: 1,
+  count: 1,
+  laws: [
+    {
+      law_info: {
+        law_type: 'Act',
+        law_id: '503AC0000000081',
+        law_num: '令和三年法律第八十一号',
+        law_num_era: 'Reiwa',
+        law_num_year: 3,
+        law_num_type: 'Act',
+        law_num_num: '081',
+        promulgation_date: '2021-06-18',
+      },
+      revision_info: {
+        law_revision_id: '503AC0000000081_20270401_508AC1000000077',
+        law_type: 'Act',
+        law_title: '医療的ケア児等及び重症心身障害者並びにそれらの家族に対する支援に関する法律',
+        abbrev: null,
+        category: '社会福祉',
+        updated: '2026-08-14T13:17:42+09:00',
+        amendment_promulgate_date: '2026-07-31',
+        amendment_enforcement_date: '2027-04-01',
+        amendment_enforcement_comment: null,
+        amendment_scheduled_enforcement_date: null,
+        amendment_law_id: '508AC1000000077',
+        amendment_law_title: '医療的ケア児及びその家族に対する支援に関する法律の一部を改正する法律',
+        amendment_law_num: '令和八年法律第七十七号',
+        repeal_status: 'None',
+        repeal_date: null,
+        remain_in_force: false,
+        current_revision_status: 'UnEnforced',
+      },
+      current_revision_info: {
+        law_revision_id: '503AC0000000081_20251001_507AC0000000029',
+        current_revision_status: 'CurrentEnforced',
+      },
+    },
+  ],
+};
+
+const capturedAmendment507_64_councillors = {
+  total_count: 3,
+  count: 1,
+  next_offset: 1,
+  laws: [
+    {
+      law_info: {
+        law_type: 'Act',
+        law_id: '411AC0000000097',
+        law_num: '平成十一年法律第九十七号',
+        law_num_era: 'Heisei',
+        law_num_year: 11,
+        law_num_type: 'Act',
+        law_num_num: '097',
+        promulgation_date: '1999-07-16',
+      },
+      revision_info: {
+        law_revision_id: '411AC0000000097_20260401_507AC0100000064',
+        law_type: 'Act',
+        law_title: '厚生労働省設置法',
+        abbrev: '中央省庁等改革関連法',
+        category: '行政組織',
+        updated: '2026-10-27T16:05:53+09:00',
+        amendment_promulgate_date: '2025-06-11',
+        amendment_enforcement_date: '2026-04-01',
+        amendment_enforcement_comment: null,
+        amendment_scheduled_enforcement_date: null,
+        amendment_law_id: '507AC0100000064',
+        amendment_law_title: '自殺対策基本法の一部を改正する法律',
+        amendment_law_num: '令和七年法律第六十四号',
+        repeal_status: 'None',
+        repeal_date: null,
+        remain_in_force: false,
+        current_revision_status: 'CurrentEnforced',
+      },
+      current_revision_info: {
+        law_revision_id: '411AC0000000097_20260401_507AC0100000064',
+        current_revision_status: 'CurrentEnforced',
+      },
+    },
+  ],
+};
+
+const capturedAmendment215_71_nullTitle = {
+  total_count: 1,
+  count: 1,
+  laws: [
+    {
+      law_info: {
+        law_type: 'Act',
+        law_id: '132AC0000000050',
+        law_num: '明治三十二年法律第五十号',
+        law_num_era: 'Meiji',
+        law_num_year: 32,
+        law_num_type: 'Act',
+        law_num_num: '050',
+        promulgation_date: '1899-03-10',
+      },
+      revision_info: {
+        law_revision_id: '132AC0000000050_19260424_215AC0000000071',
+        law_type: 'Act',
+        law_title: '明治三十二年法律第五十号（外国人ノ署名捺印及無資力証明ニ関スル法律）',
+        abbrev: null,
+        category: '民事',
+        updated: '2023-11-09T14:39:11+09:00',
+        amendment_promulgate_date: '1926-04-24',
+        amendment_enforcement_date: '1926-04-24',
+        amendment_enforcement_comment: null,
+        amendment_scheduled_enforcement_date: null,
+        amendment_law_id: '215AC0000000071',
+        amendment_law_title: null,
+        amendment_law_num: '大正十五年法律第七十一号',
+        repeal_status: 'None',
+        repeal_date: null,
+        remain_in_force: false,
+        current_revision_status: 'CurrentEnforced',
+      },
+      current_revision_info: {
+        law_revision_id: '132AC0000000050_19260424_215AC0000000071',
+        current_revision_status: 'CurrentEnforced',
+      },
+    },
+  ],
+};
+
+it('treats blank and whitespace amendment_law_id as unset while preserving pattern and trimming valid IDs', async () => {
+  const { requests } = routeEgovFetch((url) => {
+    if (url.pathname !== '/api/2/laws') return Response.json({}, { status: 404 });
+    if (url.searchParams.get('amendment_law_id') === '508AC0000000060') {
+      return catalog([
+        {
+          ...second,
+          revision_info: { ...second.revision_info, amendment_law_id: '508AC0000000060' },
+        },
+      ]);
+    }
+    return catalog([first, second]);
+  });
+
+  for (const blank of ['', '   ']) {
+    const res = await runToolContract(search, {
+      title: '新制度',
+      amendment_law_id: blank,
+      limit: 2,
+    });
+    expectSuccess(res, {
+      laws: [{ law: { law_id: secondId } }],
+      total_count: 1,
+      applied_filters: { title: '新制度', status: 'in_force', sort: 'law_number' },
+    });
+    expect(res.structuredContent).not.toHaveProperty('applied_filters.amendment_law_id');
+    expect(responseText({ content: res.content.slice(1) })).not.toContain('amendment_law_id');
+  }
+  // Both blank calls share the single ordinary catalog snapshot without passing amendment_law_id.
+  expect(requests).toHaveLength(1);
+  expect(requests[0]?.searchParams.has('amendment_law_id')).toBe(false);
+
+  const padded = await runToolContract(search, {
+    amendment_law_id: ' 508ac0000000060 ',
+    asof: '2027-04-01',
+  });
+  expectSuccess(padded, {
+    laws: [{ law: { law_id: secondId } }],
+    applied_filters: { amendment_law_id: '508AC0000000060', asof: '2027-04-01' },
+  });
+  expect(requests).toHaveLength(2);
+  expect(requests[1]?.searchParams.get('amendment_law_id')).toBe('508AC0000000060');
+
+  for (const invalid of ['503AC', 'ß1234567890123']) {
+    expectError(
+      await runToolContract(search, { amendment_law_id: invalid }),
+      JsonRpcErrorCode.InvalidParams,
+      'amendment_law_id',
+    );
+  }
+});
+
+it('emits asof guidance when amendment_law_id or amendment enforcement filters run without asof', async () => {
+  routeEgovFetch((url) => {
+    if (url.pathname !== '/api/2/laws') return Response.json({}, { status: 404 });
+    const amend = url.searchParams.get('amendment_law_id');
+    const asof = url.searchParams.get('asof');
+    if (amend === '508AC0000000087') {
+      return asof ? Response.json(capturedAmendment508_87) : catalog([]);
+    }
+    if (amend === '508AC0000000046') {
+      return catalog([
+        {
+          ...second,
+          revision_info: {
+            ...second.revision_info,
+            amendment_law_id: '508AC0000000046',
+            amendment_enforcement_date: '2026-06-24',
+          },
+        },
+      ]);
+    }
+    return catalog([
+      {
+        ...second,
+        revision_info: {
+          ...second.revision_info,
+          amendment_enforcement_date: '2026-06-24',
+        },
+      },
+    ]);
+  });
+
+  const noticeText = (result: CallToolResult) =>
+    z.object({ notice: z.string() }).parse(result.structuredContent).notice;
+
+  // Non-empty amendment_law_id without asof emits the asof notice.
+  const nonEmptyAmend = await runToolContract(search, {
+    amendment_law_id: '508AC0000000046',
+    status: 'all',
+  });
+  expectSuccess(nonEmptyAmend, {
+    total_count: 1,
+    notice: expect.stringContaining('asof'),
+  });
+  expect(noticeText(nonEmptyAmend)).not.toContain('status all');
+
+  // Empty post-first-stage amendment_enforcement_from with status: all replaces generic status-all notice.
+  const emptyFilteredAll = await runToolContract(search, {
+    amendment_law_id: '508AC0000000046',
+    status: 'all',
+    amendment_enforcement_from: '2026-06-25',
+  });
+  expectSuccess(emptyFilteredAll, {
+    total_count: 0,
+    notice: expect.stringContaining('asof'),
+  });
+  expect(noticeText(emptyFilteredAll)).not.toContain('status all');
+
+  // Empty 100%-UnEnforced Act with default status (in_force) notes both asof and status all.
+  const emptyUnEnforcedDefault = await runToolContract(search, {
+    amendment_law_id: '508AC0000000087',
+  });
+  expectSuccess(emptyUnEnforcedDefault, {
+    total_count: 0,
+    notice: expect.stringContaining('asof'),
+  });
+  expect(noticeText(emptyUnEnforcedDefault)).toContain('status all');
+
+  // Empty with non-Japanese title keeps spelling notice alongside asof notice.
+  const emptyLatinTitle = await runToolContract(search, {
+    amendment_law_id: '508AC0000000087',
+    status: 'all',
+    title: 'NPO',
+  });
+  expectSuccess(emptyLatinTitle, {
+    total_count: 0,
+    notice: expect.stringContaining('asof'),
+  });
+  expect(noticeText(emptyLatinTitle)).toContain('Check the spelling');
+
+  // Empty with Japanese title keeps jplaw_search_text notice alongside asof notice.
+  const emptyJaTitle = await runToolContract(search, {
+    amendment_law_id: '508AC0000000087',
+    status: 'all',
+    title: '公害',
+  });
+  expectSuccess(emptyJaTitle, {
+    total_count: 0,
+    notice: expect.stringContaining('asof'),
+  });
+  expect(noticeText(emptyJaTitle)).toContain('jplaw_search_text');
+
+  // Enforcement date filters without amendment_law_id or asof also emit the asof notice (non-empty and empty).
+  expectSuccess(
+    await runToolContract(search, { amendment_enforcement_from: '2026-06-01', status: 'all' }),
+    { total_count: 1, notice: expect.stringContaining('asof') },
+  );
+  expectSuccess(
+    await runToolContract(search, { amendment_enforcement_to: '2020-01-01', status: 'all' }),
+    { total_count: 0, notice: expect.stringContaining('asof') },
+  );
+
+  // Explicit asof omits the asof notice (non-empty has no notice; empty keeps generic notice).
+  const withAsof = await runToolContract(search, {
+    amendment_law_id: '508AC0000000087',
+    status: 'all',
+    asof: '2027-04-01',
+  });
+  expectSuccess(withAsof, { total_count: 1 });
+  expect(withAsof.structuredContent).not.toHaveProperty('notice');
+});
+
+it('resolves qualified citations, preserves original typography and qualifier, and rejects arbitrary suffixes', async () => {
+  const minpo = {
+    law_info: {
+      law_id: '129AC0000000089',
+      law_num: '明治二十九年法律第八十九号',
+      law_type: 'Act',
+      law_num_era: 'Meiji',
+      law_num_year: 29,
+      law_num_type: 'Act',
+      law_num_num: '89',
+      promulgation_date: '1896-04-27',
+    },
+    revision_info: {
+      ...revision('129AC0000000089', '20260401', '民法', 'CurrentEnforced'),
+      repeal_status: 'None',
+    },
+  };
+  const shotoku = {
+    law_info: {
+      law_id: '340AC0000000033',
+      law_num: '昭和四十年法律第三十三号',
+      law_type: 'Act',
+      law_num_era: 'Showa',
+      law_num_year: 40,
+      law_num_type: 'Act',
+      law_num_num: '33',
+      promulgation_date: '1965-03-31',
+    },
+    revision_info: {
+      ...revision('340AC0000000033', '20260401', '所得税法', 'CurrentEnforced'),
+      repeal_status: 'None',
+    },
+  };
+  const roki = {
+    law_info: {
+      law_id: '322AC0000000049',
+      law_num: '昭和二十二年法律第四十九号',
+      law_type: 'Act',
+      law_num_era: 'Showa',
+      law_num_year: 22,
+      law_num_type: 'Act',
+      law_num_num: '49',
+      promulgation_date: '1947-04-07',
+    },
+    revision_info: {
+      ...revision('322AC0000000049', '20260401', '労働基準法', 'CurrentEnforced'),
+      repeal_status: 'None',
+    },
+  };
+
+  routeEgovFetch((url) => {
+    if (url.pathname === '/api/2/laws') return catalog([minpo, shotoku, roki, first, second]);
+    return Response.json({ code: '404004', message: 'Not found' }, { status: 404 });
+  });
+
+  // Characterization: parseAddress (used by jplaw_get_provision) keeps rejecting qualifiers.
+  const { parseAddress } = await import('@/services/law/provision-address.js');
+  expect(parseAddress('第九十条ただし書')).toBeUndefined();
+  expect(parseAddress('第二条第一項第三十号イ')).toBeUndefined();
+
+  const citations = [
+    '民法第九十条ただし書',
+    '所得税法第二条第一項第三十号イ',
+    '民法第九十五条第一項各号',
+    '労働基準法第三十六条第一項本文',
+    '民法第九十条前段',
+    '民法第九十条',
+    '所得税法第二条第一項第三十号イ（１）ただし書',
+    '所得税法 第二条第一項第三十号 イ（１） ただし書き',
+    '所得税法第二条第一項第三十号（十二）ロ（３）',
+    '所得税法第二条第一項第三十号（一）カ',
+    '所得税法第二条第一項第三十号（ｉｖ）（イ）（ａ）',
+    '所得税法第二条第一項第三十号(1)(iv)(A)但書',
+    '民法第九十五条第一項各号列記以外の部分',
+    '民法第九十条中段',
+    '民法第九十条後段',
+    '民法第九十条柱書',
+    '民法第九十条柱書き',
+    '民法第九十条但し書',
+    '民法第九十条但し書き',
+    '制度法第九十条ただし書',
+    '民法第九十条テスト',
+    '民法第九十条イ',
+    '民法第九十条（１）',
+    '所得税法第二条第一項第三十号イロ',
+    '所得税法第二条第一項第三十号テスト',
+  ];
+
+  const response = await runToolContract(lookup, { citations });
+  expectSuccess(response, {
+    results: [
+      {
+        citation: '民法第九十条ただし書',
+        found: true,
+        law: { law_id: '129AC0000000089' },
+        address: { scope: 'main', article: '90' },
+        provision: '第九十条',
+        qualifier: 'ただし書',
+      },
+      {
+        citation: '所得税法第二条第一項第三十号イ',
+        found: true,
+        law: { law_id: '340AC0000000033' },
+        address: { scope: 'main', article: '2', paragraph: 1, item: 30 },
+        provision: '第二条第一項第三十号',
+        qualifier: 'イ',
+      },
+      {
+        citation: '民法第九十五条第一項各号',
+        found: true,
+        law: { law_id: '129AC0000000089' },
+        address: { scope: 'main', article: '95', paragraph: 1 },
+        provision: '第九十五条第一項',
+        qualifier: '各号',
+      },
+      {
+        citation: '労働基準法第三十六条第一項本文',
+        found: true,
+        law: { law_id: '322AC0000000049' },
+        address: { scope: 'main', article: '36', paragraph: 1 },
+        provision: '第三十六条第一項',
+        qualifier: '本文',
+      },
+      {
+        citation: '民法第九十条前段',
+        found: true,
+        law: { law_id: '129AC0000000089' },
+        address: { scope: 'main', article: '90' },
+        provision: '第九十条',
+        qualifier: '前段',
+      },
+      {
+        citation: '民法第九十条',
+        found: true,
+        law: { law_id: '129AC0000000089' },
+        address: { scope: 'main', article: '90' },
+        provision: '第九十条',
+      },
+      {
+        citation: '所得税法第二条第一項第三十号イ（１）ただし書',
+        found: true,
+        law: { law_id: '340AC0000000033' },
+        address: { scope: 'main', article: '2', paragraph: 1, item: 30 },
+        provision: '第二条第一項第三十号',
+        qualifier: 'イ（１）ただし書',
+      },
+      {
+        citation: '所得税法 第二条第一項第三十号 イ（１） ただし書き',
+        found: true,
+        law: { law_id: '340AC0000000033' },
+        address: { scope: 'main', article: '2', paragraph: 1, item: 30 },
+        provision: '第二条第一項第三十号',
+        qualifier: 'イ（１） ただし書き',
+      },
+      {
+        citation: '所得税法第二条第一項第三十号（十二）ロ（３）',
+        found: true,
+        law: { law_id: '340AC0000000033' },
+        address: { scope: 'main', article: '2', paragraph: 1, item: 30 },
+        provision: '第二条第一項第三十号',
+        qualifier: '（十二）ロ（３）',
+      },
+      {
+        citation: '所得税法第二条第一項第三十号（一）カ',
+        found: true,
+        law: { law_id: '340AC0000000033' },
+        address: { scope: 'main', article: '2', paragraph: 1, item: 30 },
+        provision: '第二条第一項第三十号',
+        qualifier: '（一）カ',
+      },
+      {
+        citation: '所得税法第二条第一項第三十号（ｉｖ）（イ）（ａ）',
+        found: true,
+        law: { law_id: '340AC0000000033' },
+        address: { scope: 'main', article: '2', paragraph: 1, item: 30 },
+        provision: '第二条第一項第三十号',
+        qualifier: '（ｉｖ）（イ）（ａ）',
+      },
+      {
+        citation: '所得税法第二条第一項第三十号(1)(iv)(A)但書',
+        found: true,
+        law: { law_id: '340AC0000000033' },
+        address: { scope: 'main', article: '2', paragraph: 1, item: 30 },
+        provision: '第二条第一項第三十号',
+        qualifier: '(1)(iv)(A)但書',
+      },
+      {
+        citation: '民法第九十五条第一項各号列記以外の部分',
+        found: true,
+        law: { law_id: '129AC0000000089' },
+        address: { scope: 'main', article: '95', paragraph: 1 },
+        provision: '第九十五条第一項',
+        qualifier: '各号列記以外の部分',
+      },
+      { found: true, provision: '第九十条', qualifier: '中段' },
+      { found: true, provision: '第九十条', qualifier: '後段' },
+      { found: true, provision: '第九十条', qualifier: '柱書' },
+      { found: true, provision: '第九十条', qualifier: '柱書き' },
+      { found: true, provision: '第九十条', qualifier: '但し書' },
+      { found: true, provision: '第九十条', qualifier: '但し書き' },
+      {
+        citation: '制度法第九十条ただし書',
+        found: false,
+        ambiguous: true,
+        candidates: [{ law_id: firstId }, { law_id: secondId }],
+        address: { scope: 'main', article: '90' },
+        provision: '第九十条',
+        qualifier: 'ただし書',
+      },
+      { citation: '民法第九十条テスト', found: false },
+      { citation: '民法第九十条イ', found: false },
+      { citation: '民法第九十条（１）', found: false },
+      { citation: '所得税法第二条第一項第三十号イロ', found: false },
+      { citation: '所得税法第二条第一項第三十号テスト', found: false },
+    ],
+  });
+  const parsedResults = lookup.output.parse(response.structuredContent).results;
+  expect(parsedResults[5]).not.toHaveProperty('qualifier');
+  for (let i = 20; i < 25; i++) {
+    expect(parsedResults[i]).not.toHaveProperty('law');
+    expect(parsedResults[i]).not.toHaveProperty('qualifier');
+  }
+});
+
+it('scans worst-case citation shapes in linear time across 64x growth', async () => {
+  const { citationAddresses } = await import('@/services/law/provision-address.js');
+  const cpuUs = (fn: () => void) => {
+    const start = process.threadCpuUsage();
+    fn();
+    const diff = process.threadCpuUsage(start);
+    return diff.user + diff.system;
+  };
+  const minCpu = (fn: () => void, runs: number) => {
+    let best = Number.POSITIVE_INFINITY;
+    for (let i = 0; i < runs; i++) best = Math.min(best, cpuUs(fn));
+    return best;
+  };
+  const shapes: Array<[string, (n: number) => string]> = [
+    ['section-linebreak', (n) => `${'§1 x'.repeat(n)}\ny`],
+    ['crlf-spaces', (n) => '  \r\n'.repeat(n)],
+    ['repeated-opener', (n) => '第'.repeat(n)],
+    ['repeated-branch', (n) => '附則第1の'.repeat(n)],
+    ['repeated-paren-marker', (n) => '（１）'.repeat(n)],
+    ['repeated-katakana', (n) => 'イ'.repeat(n)],
+  ];
+  const baseSize = 5_000;
+  const sizes = [10_000, 20_000, 40_000, 80_000, 160_000, 320_000];
+
+  for (const [, build] of shapes) {
+    const baseInput = build(baseSize);
+    citationAddresses(baseInput);
+    for (const size of sizes) {
+      const largeInput = build(size);
+      const baseTime = Math.max(
+        minCpu(() => citationAddresses(baseInput), 5),
+        50,
+      );
+      const largeTime = minCpu(() => citationAddresses(largeInput), 3);
+      const scale = size / baseSize;
+      // Generous linear envelope (plus fixed jitter floor) rejects quadratic O(n^2) blowups.
+      expect(largeTime).toBeLessThan(Math.max(baseTime * scale * 8, 25_000));
+    }
+  }
+}, 0);
+
+it('resolves amending Act numbers across bill-origin codes, UnEnforced acts, dates, and batch deduplication', async () => {
+  const byAmendment = new Map<string, unknown>([
+    ['508AC0000000060', capturedAmendment508_60],
+    ['508AC0000000087', capturedAmendment508_87],
+    ['508AC1000000077', capturedAmendment508_77_rep],
+    ['507AC0100000064', capturedAmendment507_64_councillors],
+    ['215AC0000000071', capturedAmendment215_71_nullTitle],
+    // Transition-year ambiguity fixture: both Heisei 31 Act 2 and Reiwa 1 Act 2 exist.
+    [
+      '431AC0000000002',
+      {
+        total_count: 1,
+        count: 1,
+        laws: [
+          {
+            ...first,
+            revision_info: {
+              ...first.revision_info,
+              amendment_law_id: '431AC0000000002',
+              amendment_law_num: '平成三十一年法律第二号',
+              amendment_promulgate_date: '2019-03-29',
+            },
+          },
+        ],
+      },
+    ],
+    [
+      '501AC0000000002',
+      {
+        total_count: 1,
+        count: 1,
+        laws: [
+          {
+            ...second,
+            revision_info: {
+              ...second.revision_info,
+              amendment_law_id: '501AC0000000002',
+              amendment_law_num: '令和元年法律第二号',
+              amendment_promulgate_date: '2019-05-15',
+            },
+          },
+        ],
+      },
+    ],
+    // Substring-mismatch guard: e-Gov returns a different amendment_law_id than queried.
+    [
+      '508AC0000000099',
+      {
+        total_count: 1,
+        count: 1,
+        laws: [
+          {
+            ...second,
+            revision_info: {
+              ...second.revision_info,
+              amendment_law_id: '508AC0000000060',
+              amendment_law_num: '令和八年法律第六十号',
+              amendment_promulgate_date: '2026-07-17',
+            },
+          },
+        ],
+      },
+    ],
+  ]);
+
+  const { requests } = routeEgovFetch((url) => {
+    if (url.pathname !== '/api/2/laws') return Response.json({}, { status: 404 });
+    const amend = url.searchParams.get('amendment_law_id');
+    if (!amend) return catalog([first, second]);
+    if (url.searchParams.get('asof') !== '9999-12-31' || url.searchParams.get('limit') !== '1') {
+      return catalog([]);
+    }
+    const hit = byAmendment.get(amend);
+    return hit ? Response.json(hit) : catalog([]);
+  });
+
+  const citations = [
+    '令和8年法律第60号',
+    '2026年法律第60号',
+    '令和八年法律第六十号',
+    '令和8年7月17日法律第60号',
+    '令和8年7月18日法律第60号',
+    '令和8年法律第87号',
+    '令和8年法律第77号',
+    '令和7年法律第64号',
+    '大正15年法律第71号',
+    '2019年法律第2号',
+    '2019年5月15日法律第2号',
+    '令和8年法律第99号',
+    '令和99年法律第999号',
+    '令和8年法律第1000号',
+    '令和8年政令第60号',
+    '令和8年法律第60号附則第一条',
+  ];
+
+  const response = await runToolContract(lookup, { citations });
+  const expectedGuidance =
+    'Pass amendment_law_id to jplaw_search_laws with status all (and set asof on or after a later enforcement date to include revisions not yet in force).';
+  const expectedAct60 = {
+    found: false,
+    amending_act: {
+      amendment_law_id: '508AC0000000060',
+      amendment_law_num: '令和八年法律第六十号',
+      amendment_law_title: '労働者災害補償保険法等の一部を改正する法律',
+      guidance: expectedGuidance,
+    },
+  };
+
+  expectSuccess(response, {
+    results: [
+      { citation: '令和8年法律第60号', ...expectedAct60 },
+      { citation: '2026年法律第60号', ...expectedAct60 },
+      { citation: '令和八年法律第六十号', ...expectedAct60 },
+      { citation: '令和8年7月17日法律第60号', ...expectedAct60 },
+      {
+        citation: '令和8年7月18日法律第60号',
+        found: false,
+        guidance: expect.stringContaining('law_numbers'),
+      },
+      {
+        citation: '令和8年法律第87号',
+        found: false,
+        amending_act: {
+          amendment_law_id: '508AC0000000087',
+          amendment_law_num: '令和八年法律第八十七号',
+          amendment_law_title: '公害健康被害の補償等に関する法律の一部を改正する法律',
+          guidance: expectedGuidance,
+        },
+      },
+      {
+        citation: '令和8年法律第77号',
+        found: false,
+        amending_act: {
+          amendment_law_id: '508AC1000000077',
+          amendment_law_num: '令和八年法律第七十七号',
+          amendment_law_title:
+            '医療的ケア児及びその家族に対する支援に関する法律の一部を改正する法律',
+          guidance: expectedGuidance,
+        },
+      },
+      {
+        citation: '令和7年法律第64号',
+        found: false,
+        amending_act: {
+          amendment_law_id: '507AC0100000064',
+          amendment_law_num: '令和七年法律第六十四号',
+          amendment_law_title: '自殺対策基本法の一部を改正する法律',
+          guidance: expectedGuidance,
+        },
+      },
+      {
+        citation: '大正15年法律第71号',
+        found: false,
+        amending_act: {
+          amendment_law_id: '215AC0000000071',
+          amendment_law_num: '大正十五年法律第七十一号',
+          guidance: expectedGuidance,
+        },
+      },
+      {
+        citation: '2019年法律第2号',
+        found: false,
+        guidance: expect.stringContaining('law_numbers'),
+      },
+      {
+        citation: '2019年5月15日法律第2号',
+        found: false,
+        amending_act: {
+          amendment_law_id: '501AC0000000002',
+          amendment_law_num: '令和元年法律第二号',
+          guidance: expectedGuidance,
+        },
+      },
+      {
+        citation: '令和8年法律第99号',
+        found: false,
+        guidance: expect.stringContaining('law_numbers'),
+      },
+      {
+        citation: '令和99年法律第999号',
+        found: false,
+        guidance: expect.stringContaining('law_numbers'),
+      },
+      {
+        citation: '令和8年法律第1000号',
+        found: false,
+        guidance: expect.stringContaining('law_numbers'),
+      },
+      {
+        citation: '令和8年政令第60号',
+        found: false,
+        guidance: expect.stringContaining('law_numbers'),
+      },
+      {
+        citation: '令和8年法律第60号附則第一条',
+        found: false,
+        guidance: expect.stringContaining('law_numbers'),
+      },
+    ],
+  });
+
+  const parsed = lookup.output.parse(response.structuredContent).results;
+  // Omitted amendment_law_title stays absent rather than null/empty.
+  expect(parsed[8]?.amending_act).not.toHaveProperty('amendment_law_title');
+  expect(parsed[4]).not.toHaveProperty('amending_act');
+  expect(parsed[9]).not.toHaveProperty('amending_act');
+  expect(parsed[11]).not.toHaveProperty('amending_act');
+
+  // Batch deduplication: all five citations referencing 508AC0000000060 share one /laws probe.
+  const amendQueries = requests
+    .map((url) => url.searchParams.get('amendment_law_id'))
+    .filter((id): id is string => id !== null);
+  expect(amendQueries.filter((id) => id === '508AC0000000060')).toHaveLength(1);
+  // 508AC0000000060 hit on Cabinet origin -> never probed 1000000/0100000.
+  expect(amendQueries).not.toContain('508AC1000000060');
+  expect(amendQueries).not.toContain('508AC0100000060');
+  // 508AC1000000077 hit on House of Representatives -> never probed House of Councillors.
+  expect(amendQueries).toContain('508AC0000000077');
+  expect(amendQueries).toContain('508AC1000000077');
+  expect(amendQueries).not.toContain('508AC0100000077');
+  // Non-goals never trigger confirming probes.
+  expect(amendQueries.some((id) => id.endsWith('1000'))).toBe(false);
+});
+
+it('propagates caller cancellation during amending-Act confirmation without degrading to a miss', async () => {
+  const entered = Promise.withResolvers<void>();
+  routeEgovFetch((url, init) => {
+    if (url.pathname === '/api/2/laws' && !url.searchParams.get('amendment_law_id')) {
+      return catalog([first, second]);
+    }
+    entered.resolve();
+    return new Promise<Response>((_resolve, reject) => {
+      init?.signal?.addEventListener('abort', () => reject(init.signal?.reason), { once: true });
+    });
+  });
+
+  const controller = new AbortController();
+  const pending = runToolContract(
+    lookup,
+    { citations: ['令和8年法律第60号'] },
+    { context: { signal: controller.signal } },
+  );
+  await entered.promise;
+  controller.abort(new DOMException('Caller cancelled lookup.', 'AbortError'));
+  expectError(await pending, JsonRpcErrorCode.RequestCancelled, 'Caller cancelled lookup.');
+});
+
+it('covers supplement qualifiers, half-width/Unicode subitems, and amending-Act transition-year and error paths', async () => {
+  const { requests } = routeEgovFetch((url) => {
+    if (url.pathname !== '/api/2/laws') return Response.json({}, { status: 404 });
+    const amend = url.searchParams.get('amendment_law_id');
+    if (!amend) return catalog([sparse, first, second]);
+    if (amend === '501AC0000000071' && url.searchParams.get('asof') === '9999-12-31') {
+      return Response.json({
+        total_count: 1,
+        count: 1,
+        laws: [
+          {
+            ...second,
+            revision_info: {
+              ...second.revision_info,
+              amendment_law_id: '501AC0000000071',
+              amendment_law_num: '令和元年法律第七十一号',
+              amendment_law_title: '会社法の一部を改正する法律',
+              amendment_promulgate_date: '2019-12-11',
+            },
+          },
+        ],
+      });
+    }
+    if (amend === '508AC0000000098') {
+      return Response.json({ code: '400001', message: '非公開メッセージ' }, { status: 400 });
+    }
+    return catalog([]);
+  });
+
+  const citations = [
+    '別表第一条 附　則 第４条の三の２ 第１号の２の三 イ（１） ただし書',
+    '新法第二条第一項第三十号ｲ（ⅱ）',
+    '新法第二条第一項第三十号イ ロ',
+    '新法第二条第一項第三十号（０）',
+    '新法第二条第一項第三十号（テスト）',
+    '新法第二条第一項第三十号（）',
+    '2019年法律第71号',
+  ];
+  expectSuccess(await runToolContract(lookup, { citations }), {
+    results: [
+      {
+        citation: citations[0],
+        found: true,
+        law: { law_id: sparseId },
+        address: { scope: 'supplement', article: '4_3_2', item: '1_2_3' },
+        provision: '附　則 第４条の三の２ 第１号の２の三',
+        qualifier: 'イ（１） ただし書',
+      },
+      {
+        citation: citations[1],
+        found: true,
+        law: { law_id: secondId },
+        address: { scope: 'main', article: '2', paragraph: 1, item: 30 },
+        provision: '第二条第一項第三十号',
+        qualifier: 'ｲ（ⅱ）',
+      },
+      { citation: citations[2], found: false },
+      { citation: citations[3], found: false },
+      { citation: citations[4], found: false },
+      { citation: citations[5], found: false },
+      {
+        citation: '2019年法律第71号',
+        found: false,
+        amending_act: {
+          amendment_law_id: '501AC0000000071',
+          amendment_law_num: '令和元年法律第七十一号',
+          amendment_law_title: '会社法の一部を改正する法律',
+          guidance: expect.stringContaining('jplaw_search_laws'),
+        },
+      },
+    ],
+  });
+  // Transition-year 2019年法律第71号 checked all 3 Heisei 31 origins then hit Reiwa 1 Cabinet.
+  const probedIds = requests
+    .map((url) => url.searchParams.get('amendment_law_id'))
+    .filter((id): id is string => id !== null);
+  expect(probedIds).toEqual([
+    '431AC0000000071',
+    '431AC1000000071',
+    '431AC0100000071',
+    '501AC0000000071',
+  ]);
+
+  // Upstream query rejection during confirming /laws call degrades best-effort to a plain miss.
+  const degraded = await runToolContract(lookup, { citations: ['新制度法', '令和8年法律第98号'] });
+  expectSuccess(degraded, {
+    results: [
+      { citation: '新制度法', found: true, law: { law_id: secondId } },
+      {
+        citation: '令和8年法律第98号',
+        found: false,
+        guidance: expect.stringContaining('law_numbers'),
+      },
+    ],
+  });
+  expect(lookup.output.parse(degraded.structuredContent).results[1]).not.toHaveProperty(
+    'amending_act',
+  );
+});
+
+it('degrades amending-Act probes best-effort across upstream failures, enforces probe and batch budgets, preserves transition-year safety, and propagates caller aborts', async () => {
+  const mockAbortTimeoutWithFakeTimers = () =>
+    vi.spyOn(AbortSignal, 'timeout').mockImplementation((ms) => {
+      const controller = new AbortController();
+      setTimeout(
+        () => controller.abort(new DOMException('The operation timed out.', 'TimeoutError')),
+        ms,
+      );
+      return controller.signal;
+    });
+
+  // Prime the catalog snapshot once before exercising secondary /laws failure modes.
+  routeEgovFetch((url) => {
+    if (url.pathname === '/api/2/laws' && !url.searchParams.get('amendment_law_id')) {
+      return catalog([first, second]);
+    }
+    return catalog([]);
+  });
+  expectSuccess(await runToolContract(lookup, { citations: ['新制度法'] }), {
+    results: [{ citation: '新制度法', found: true, law: { law_id: secondId } }],
+  });
+
+  // 1. Mixed batch degrades cleanly across all non-abort upstream failure modes without failing sibling hits.
+  vi.useFakeTimers();
+  mockAbortTimeoutWithFakeTimers();
+  const failureModes: Array<(init?: RequestInit) => Response | Promise<Response>> = [
+    () => Response.json({ code: '404001', message: 'not found' }, { status: 404 }),
+    () => Response.json({ code: '404004', message: 'law missing' }, { status: 404 }),
+    () => Response.json({ code: '400001', message: 'bad param' }, { status: 400 }),
+    () => new Response(null, { status: 403 }),
+    () => new Response(null, { status: 422 }),
+    () => new Response(null, { status: 429, headers: { 'Retry-After': '30' } }),
+    () => new Response(null, { status: 500 }),
+    () => new Response(null, { status: 503 }),
+    () => {
+      throw new TypeError('network down');
+    },
+    () =>
+      new Response('{not json', { status: 200, headers: { 'content-type': 'application/json' } }),
+    () =>
+      new Response('<html>503</html>', { status: 200, headers: { 'content-type': 'text/html' } }),
+    (init) =>
+      new Promise<Response>((_resolve, reject) => {
+        init?.signal?.addEventListener('abort', () => reject(init.signal?.reason), { once: true });
+      }),
+  ];
+  for (const [index, failRespond] of failureModes.entries()) {
+    const unknownCitation = `令和99年法律第${900 + index}号`;
+    routeEgovFetch((url, init) => {
+      if (url.pathname === '/api/2/laws' && url.searchParams.get('amendment_law_id')) {
+        return failRespond(init);
+      }
+      return catalog([first, second]);
+    });
+    const pending = runToolContract(lookup, { citations: ['新制度法', unknownCitation] });
+    await vi.advanceTimersByTimeAsync(6_000);
+    const res = await pending;
+    expectSuccess(res, {
+      results: [
+        { citation: '新制度法', found: true, law: { law_id: secondId } },
+        {
+          citation: unknownCitation,
+          found: false,
+          guidance: expect.stringContaining('law_numbers'),
+        },
+      ],
+    });
+    expect(lookup.output.parse(res.structuredContent).results[1]).not.toHaveProperty(
+      'amending_act',
+    );
+  }
+
+  // 2. Shared 15s per-batch budget cuts off stalled probes across a 25-citation batch without unbounded fanout.
+  const { requests: budgetRequests } = routeEgovFetch((url, init) => {
+    if (url.pathname === '/api/2/laws' && url.searchParams.get('amendment_law_id')) {
+      return new Promise<Response>((_resolve, reject) => {
+        init?.signal?.addEventListener('abort', () => reject(init.signal?.reason), { once: true });
+      });
+    }
+    return catalog([first, second]);
+  });
+  const unknown25 = Array.from({ length: 25 }, (_, i) => `令和99年法律第${800 + i}号`);
+  const budgetPending = runToolContract(lookup, { citations: unknown25 });
+  await vi.advanceTimersByTimeAsync(16_000);
+  const budgetRes = await budgetPending;
+  const parsedBudget = lookup.output.parse(budgetRes.structuredContent);
+  expect(parsedBudget.results).toHaveLength(25);
+  expect(parsedBudget.results.every((item) => !item.found && !item.amending_act)).toBe(true);
+  const budgetProbeIds = budgetRequests
+    .map((url) => url.searchParams.get('amendment_law_id'))
+    .filter((id): id is string => id !== null);
+  expect(budgetProbeIds.length).toBeGreaterThan(0);
+  expect(budgetProbeIds.length).toBeLessThan(25);
+  vi.restoreAllMocks();
+  vi.useRealTimers();
+
+  // 3. Transition-year safety: when Era 1 confirms a hit and Era 2 degrades on error, never guess uniqueness.
+  routeEgovFetch((url) => {
+    if (url.pathname !== '/api/2/laws') return Response.json({}, { status: 404 });
+    const amend = url.searchParams.get('amendment_law_id');
+    if (!amend) return catalog([first, second]);
+    if (amend === '431AC0000000002') {
+      return Response.json({
+        total_count: 1,
+        count: 1,
+        laws: [
+          {
+            ...first,
+            revision_info: {
+              ...first.revision_info,
+              amendment_law_id: '431AC0000000002',
+              amendment_law_num: '平成三十一年法律第二号',
+              amendment_promulgate_date: '2019-03-29',
+            },
+          },
+        ],
+      });
+    }
+    if (amend === '501AC0000000002') {
+      return Response.json({ code: '400001', message: 'rejected' }, { status: 400 });
+    }
+    return catalog([]);
+  });
+  const transitionRes = await runToolContract(lookup, { citations: ['2019年法律第2号'] });
+  expectSuccess(transitionRes, {
+    results: [
+      {
+        citation: '2019年法律第2号',
+        found: false,
+        guidance: expect.stringContaining('law_numbers'),
+      },
+    ],
+  });
+  expect(lookup.output.parse(transitionRes.structuredContent).results[0]).not.toHaveProperty(
+    'amending_act',
+  );
+
+  // 4. Caller abort MUST propagate (including upstream-shaped abort reasons) rather than degrading.
+  const { confirmAmendingAct } = await import('@/services/catalog/catalog-service.js');
+  for (const abortReason of [
+    serviceUnavailable('caller cancelled with upstream-shaped error'),
+    new EgovError('404004', 404),
+  ]) {
+    const directController = new AbortController();
+    routeEgovFetch((url) => {
+      if (url.pathname === '/api/2/laws' && url.searchParams.get('amendment_law_id')) {
+        directController.abort(abortReason);
+        return Response.json({ code: '400001', message: 'bad' }, { status: 400 });
+      }
+      return catalog([first, second]);
+    });
+    await expect(confirmAmendingAct('令和8年法律第60号', directController.signal)).rejects.toBe(
+      abortReason,
+    );
+
+    const toolController = new AbortController();
+    routeEgovFetch((url) => {
+      if (url.pathname === '/api/2/laws' && url.searchParams.get('amendment_law_id')) {
+        toolController.abort(abortReason);
+        return Response.json({ code: '400001', message: 'bad' }, { status: 400 });
+      }
+      return catalog([first, second]);
+    });
+    const aborted = await runToolContract(
+      lookup,
+      { citations: ['令和8年法律第60号'] },
+      { context: { signal: toolController.signal } },
+    );
+    expect(aborted.isError).toBe(true);
+  }
 });

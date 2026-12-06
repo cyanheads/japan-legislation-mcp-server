@@ -6,7 +6,14 @@
 import { tool, z } from '@cyanheads/mcp-ts-core';
 import { JsonRpcErrorCode } from '@cyanheads/mcp-ts-core/errors';
 
-import { resolve, revisions } from '@/services/catalog/catalog-service.js';
+import {
+  type AmendmentProbeCache,
+  amendingActSchema,
+  amendmentBatchBudgetMs,
+  confirmAmendingAct,
+  resolve,
+  revisions,
+} from '@/services/catalog/catalog-service.js';
 import { attribution, lawIdentitySchema } from '@/services/egov/types.js';
 import {
   citationAddresses,
@@ -27,6 +34,11 @@ const resultSchema = z.object({
     .array(lawIdentitySchema.describe('One matching law identity.'))
     .optional()
     .describe('Every law that matched an ambiguous citation.'),
+  amending_act: amendingActSchema
+    .optional()
+    .describe(
+      'Confirmed amending Act metadata when a whole-citation Act number has no standalone catalog law.',
+    ),
   address: provisionAddressSchema
     .optional()
     .describe('Canonical coordinates parsed from the citation.'),
@@ -34,6 +46,12 @@ const resultSchema = z.object({
     .string()
     .optional()
     .describe('Japanese address ready to pass as an item in provisions in jplaw_get_provision.'),
+  qualifier: z
+    .string()
+    .optional()
+    .describe(
+      'Sub-item marker or clause qualifier preserved from the citation (for example イ, （１）, ただし書, 本文, 前段, or 各号). Not passed to jplaw_get_provision.',
+    ),
   guidance: z.string().optional().describe('How to recover or verify a parsed address.'),
 });
 const batchSize = 25;
@@ -42,11 +60,14 @@ const citationsSchema = z.array(z.string());
 async function lookup(
   citation: string,
   signal: AbortSignal,
+  amendmentCache: AmendmentProbeCache,
+  amendmentBudget: AbortSignal,
 ): Promise<z.infer<typeof resultSchema>> {
   const exact = citation.trim();
   let resolution = await resolve(exact, signal);
   let address: ProvisionAddress | undefined;
   let provision: string | undefined;
+  let qualifier: string | undefined;
 
   if (!resolution.found && !resolution.candidates) {
     for (const match of citationAddresses(exact)) {
@@ -56,19 +77,31 @@ async function lookup(
       if (!selected.found && !selected.candidates) continue;
 
       address = match.address;
-      provision = exact.slice(match.index);
+      provision = match.provision;
+      qualifier = match.qualifier;
       resolution = selected;
       break;
     }
   }
 
   if (!resolution.found) {
+    if (!resolution.candidates && !address) {
+      const amendingAct = await confirmAmendingAct(exact, signal, amendmentCache, amendmentBudget);
+      if (amendingAct) {
+        return {
+          citation,
+          found: false,
+          amending_act: amendingAct,
+        };
+      }
+    }
     return {
       citation,
       ...resolution,
       ...(resolution.candidates && { ambiguous: true }),
-      address,
-      provision,
+      ...(address && { address }),
+      ...(provision && { provision }),
+      ...(qualifier && { qualifier }),
     };
   }
 
@@ -90,11 +123,13 @@ async function lookup(
     found: true,
     law,
     matched_form: resolution.matched_form,
-    address,
-    provision,
+    ...(address && { address }),
+    ...(provision && { provision }),
+    ...(qualifier && { qualifier }),
     ...(address && {
-      guidance:
-        'Call jplaw_get_provision to verify that this address exists in the intended revision.',
+      guidance: qualifier
+        ? 'Call jplaw_get_provision with provision to verify the enclosing address in the intended revision and locate the qualifier in its text.'
+        : 'Call jplaw_get_provision to verify that this address exists in the intended revision.',
     }),
   };
 }
@@ -103,7 +138,7 @@ async function lookup(
 export const lookupCitation = tool('jplaw_lookup_citation', {
   title: 'Look Up Japanese Law Citations',
   description:
-    'Resolve exact Japanese law titles, abbreviations, law IDs, and published numbers, optionally followed by a 条/項/号 address. Process the first 25 citations and return the rest for continuation. Accept Japanese eras or Gregorian law-number years and Arabic or kanji numerals. Call jplaw_get_provision to confirm the address in a specific revision.',
+    'Resolve exact Japanese law titles, abbreviations, law IDs, and published numbers, optionally with a 条/項/号 address and sub-item or clause qualifier (イ, （１）, ただし書, 本文, 前段, 各号). Confirm unmatched whole-citation Act numbers as amending Acts in amending_act for jplaw_search_laws. Process 25 citations per call and return the rest in deferred. Accept era or Gregorian years and Arabic or kanji numerals. Call jplaw_get_provision to confirm the address in a revision.',
   annotations: { readOnlyHint: true, idempotentHint: true, openWorldHint: true },
   input: z.object({
     citations: citationsSchema
@@ -134,11 +169,17 @@ export const lookupCitation = tool('jplaw_lookup_citation', {
   async handler({ citations }, ctx) {
     const prefix = citations.slice(0, batchSize);
     const results: z.infer<typeof resultSchema>[] = [];
+    const amendmentCache: AmendmentProbeCache = new Map();
+    const amendmentBudget = AbortSignal.timeout(amendmentBatchBudgetMs);
     const concurrency = 4;
     for (let start = 0; start < prefix.length; start += concurrency) {
       ctx.signal.throwIfAborted();
       const batch = prefix.slice(start, start + concurrency);
-      results.push(...(await Promise.all(batch.map((citation) => lookup(citation, ctx.signal)))));
+      results.push(
+        ...(await Promise.all(
+          batch.map((citation) => lookup(citation, ctx.signal, amendmentCache, amendmentBudget)),
+        )),
+      );
     }
     const deferred = citations.slice(batchSize);
     if (deferred.length) {

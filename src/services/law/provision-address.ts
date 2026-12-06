@@ -106,25 +106,271 @@ const largeUnits = new Map([
 const component = `(?:の${numeral})*`;
 const addressPattern = `(附則)?第(${numeral})(${component})条(${component})(?:第(${numeral})項)?(?:第(${numeral})号(${component}))?$`;
 const address = new RegExp(`^${addressPattern}`, 'u');
-const trailingAddress = new RegExp(addressPattern, 'u');
+
+const numeralChars = new Set('0123456789０１２３４５６７８９〇零一二三四五六七八九十百千万億兆');
+const irohaKatakana = new Set(
+  'イロハニホヘトチリヌルヲワカヨタレソツネナラムウヰノオクヤマケフコエテアサキユメミシヱヒモセスン',
+);
+const katakanaChar = /^[\p{Script=Katakana}ー・゛゜ﾞﾟ]$/u;
+const positiveDecimal = /^[1-9]\d*$/;
+const asciiLetter = /^[A-Za-z]$/;
+const strictRoman = /^(?:m{0,3})(?:cm|cd|d?c{0,3})(?:xc|xl|l?x{0,3})(?:ix|iv|v?i{0,3})$/i;
+const maxParenMarkerChars = 32;
+const clauseQualifiers = [
+  '各号列記以外の部分',
+  'ただし書き',
+  'ただし書',
+  '但し書き',
+  '但し書',
+  '但書',
+  '柱書き',
+  '柱書',
+  '本文',
+  '前段',
+  '中段',
+  '後段',
+  '各号',
+] as const;
+
+function isSpaceCode(code: number): boolean {
+  return (
+    code === 0x20 ||
+    code === 0x3000 ||
+    (code >= 0x09 && code <= 0x0d) ||
+    code === 0xa0 ||
+    code === 0xfeff ||
+    (code >= 0x2000 && code <= 0x200a) ||
+    code === 0x2028 ||
+    code === 0x2029 ||
+    code === 0x202f ||
+    code === 0x205f ||
+    code === 0x1680
+  );
+}
+
+function skipSpacesBack(text: string, pos: number): number {
+  let cursor = pos;
+  while (cursor > 0 && isSpaceCode(text.charCodeAt(cursor - 1))) cursor -= 1;
+  return cursor;
+}
+
+function isValidParenMarker(rawInner: string): boolean {
+  const inner = rawInner.trim().normalize('NFKC');
+  if (!inner) return false;
+  if (positiveDecimal.test(inner)) return Number.isSafeInteger(Number(inner));
+  if (asciiLetter.test(inner) || strictRoman.test(inner)) return true;
+  if (inner.length === 1 && irohaKatakana.has(inner)) return true;
+  const kanji = parseJapaneseNumber(inner);
+  return kanji !== undefined && kanji > 0;
+}
+
+function stripSubitemMarkersBack(text: string, endPos: number): number | undefined {
+  let cursor = endPos;
+  let firstStart: number | undefined;
+  let lastWasBareKatakana = false;
+
+  for (;;) {
+    const tokenEnd = skipSpacesBack(text, cursor);
+    if (tokenEnd === 0) break;
+    const tail = text[tokenEnd - 1];
+    if (tail === '）' || tail === ')') {
+      const expectedOpen = tail === '）' ? '（' : '(';
+      const limit = Math.max(0, tokenEnd - 2 - maxParenMarkerChars);
+      let matchedStart: number | undefined;
+      for (let i = tokenEnd - 2; i >= limit; i -= 1) {
+        const ch = text[i];
+        if (ch === '）' || ch === ')') break;
+        if (ch === expectedOpen) {
+          if (isValidParenMarker(text.slice(i + 1, tokenEnd - 1))) matchedStart = i;
+          break;
+        }
+      }
+      if (matchedStart === undefined) break;
+      cursor = matchedStart;
+      firstStart = matchedStart;
+      lastWasBareKatakana = false;
+      continue;
+    }
+
+    if (!lastWasBareKatakana && tail) {
+      const normalized = tail.normalize('NFKC');
+      const prev = tokenEnd >= 2 ? text[tokenEnd - 2] : undefined;
+      if (
+        normalized.length === 1 &&
+        irohaKatakana.has(normalized) &&
+        (!prev || !katakanaChar.test(prev))
+      ) {
+        cursor = tokenEnd - 1;
+        firstStart = cursor;
+        lastWasBareKatakana = true;
+        continue;
+      }
+    }
+    break;
+  }
+
+  return firstStart;
+}
+
+function readNumeralBack(
+  text: string,
+  endPos: number,
+): { start: number; token: string } | undefined {
+  let start = endPos;
+  while (start > 0 && numeralChars.has(text[start - 1] ?? '')) start -= 1;
+  if (start === endPos) return undefined;
+  return { start, token: text.slice(start, endPos) };
+}
+
+function readPrefixedNumeralBack(
+  text: string,
+  endPos: number,
+): { start: number; token: string } | undefined {
+  const num = readNumeralBack(text, skipSpacesBack(text, endPos));
+  if (!num) return undefined;
+  const prefix = skipSpacesBack(text, num.start);
+  if (prefix === 0 || text[prefix - 1] !== '第') return undefined;
+  return { start: prefix - 1, token: num.token };
+}
+
+function readBranchesBack(text: string, endPos: number): { pos: number; tokens: string[] } {
+  const tokens: string[] = [];
+  let pos = endPos;
+  for (;;) {
+    const numEnd = skipSpacesBack(text, pos);
+    const num = readNumeralBack(text, numEnd);
+    if (!num) break;
+    const noEnd = skipSpacesBack(text, num.start);
+    if (noEnd === 0 || text[noEnd - 1] !== 'の') break;
+    tokens.push(num.token);
+    pos = noEnd - 1;
+  }
+  tokens.reverse();
+  return { pos, tokens };
+}
+
+function buildProvisionAddress(
+  scope: ProvisionAddress['scope'],
+  articleTokens: readonly string[],
+  paragraphToken?: string,
+  itemToken?: string,
+  itemBranchTokens: readonly string[] = [],
+): ProvisionAddress | undefined {
+  const articleNumbers = articleTokens.map(parseJapaneseNumber);
+  const paragraph = paragraphToken ? parseJapaneseNumber(paragraphToken) : undefined;
+  const itemNumber = itemToken ? parseJapaneseNumber(itemToken) : undefined;
+  const itemParts = itemBranchTokens.map(parseJapaneseNumber);
+  if (
+    articleNumbers.some((number) => !number) ||
+    (paragraphToken && !paragraph) ||
+    (itemToken && !itemNumber) ||
+    itemParts.some((number) => !number)
+  ) {
+    return undefined;
+  }
+  const itemAddress = itemParts.length ? [itemNumber, ...itemParts].join('_') : itemNumber;
+  return {
+    article: articleNumbers.join('_'),
+    scope,
+    ...(paragraph ? { paragraph } : {}),
+    ...(itemAddress ? { item: itemAddress } : {}),
+  };
+}
 
 /** Find valid trailing addresses in citation order, using original string offsets. */
 export function citationAddresses(
   citation: string,
-): { index: number; address: ProvisionAddress }[] {
-  const match = trailingAddress.exec(citation.normalize('NFKC').replace(/\s/gu, ''));
-  if (!match) return [];
-  const parsed = parseAddressMatch(match);
-  if (!parsed) return [];
+): { index: number; provision: string; address: ProvisionAddress; qualifier?: string }[] {
+  const end = skipSpacesBack(citation, citation.length);
+  if (end === 0) return [];
 
-  // Each paragraph and item owns one 第 after the article marker.
-  let index = citation.lastIndexOf('第');
-  if (parsed.item) index = citation.lastIndexOf('第', index - 1);
-  if (parsed.paragraph) index = citation.lastIndexOf('第', index - 1);
-  const main = { index, address: { ...parsed, scope: 'main' as const } };
-  if (parsed.scope === 'main') return [main];
-  const supplement = /附\s*則\s*$/u.exec(citation.slice(0, index));
-  return supplement ? [{ index: supplement.index, address: parsed }, main] : [main];
+  let cursor = end;
+  let qualifierStart: number | undefined;
+  for (const clause of clauseQualifiers) {
+    if (citation.endsWith(clause, cursor)) {
+      cursor -= clause.length;
+      qualifierStart = cursor;
+      break;
+    }
+  }
+
+  const subitemsStart = stripSubitemMarkersBack(citation, cursor);
+  if (subitemsStart !== undefined) {
+    cursor = subitemsStart;
+    qualifierStart = subitemsStart;
+  }
+
+  const addressEnd = skipSpacesBack(citation, cursor);
+  if (addressEnd === 0) return [];
+
+  let pos = addressEnd;
+  let itemToken: string | undefined;
+  let itemBranchTokens: string[] = [];
+
+  const maybeItemBranches = readBranchesBack(citation, pos);
+  const afterItemCheck = skipSpacesBack(citation, maybeItemBranches.pos);
+  if (afterItemCheck > 0 && citation[afterItemCheck - 1] === '号') {
+    const item = readPrefixedNumeralBack(citation, afterItemCheck - 1);
+    if (!item) return [];
+    itemToken = item.token;
+    itemBranchTokens = maybeItemBranches.tokens;
+    pos = item.start;
+  } else if (subitemsStart !== undefined) {
+    return [];
+  }
+
+  let paragraphToken: string | undefined;
+  const paraCheck = skipSpacesBack(citation, pos);
+  if (paraCheck > 0 && citation[paraCheck - 1] === '項') {
+    const para = readPrefixedNumeralBack(citation, paraCheck - 1);
+    if (!para) return [];
+    paragraphToken = para.token;
+    pos = para.start;
+  }
+
+  const suffixBranches = readBranchesBack(citation, pos);
+  const articleCheck = skipSpacesBack(citation, suffixBranches.pos);
+  if (articleCheck === 0 || citation[articleCheck - 1] !== '条') return [];
+  const prefixBranches = readBranchesBack(citation, articleCheck - 1);
+  if (prefixBranches.tokens.length && suffixBranches.tokens.length) return [];
+  const article = readPrefixedNumeralBack(citation, prefixBranches.pos);
+  if (!article) return [];
+  const mainIndex = article.start;
+
+  const mainAddress = buildProvisionAddress(
+    'main',
+    [article.token, ...prefixBranches.tokens, ...suffixBranches.tokens],
+    paragraphToken,
+    itemToken,
+    itemBranchTokens,
+  );
+  if (!mainAddress) return [];
+
+  const qualifier = qualifierStart !== undefined ? citation.slice(qualifierStart, end) : undefined;
+  const main = {
+    index: mainIndex,
+    provision: citation.slice(mainIndex, addressEnd),
+    address: mainAddress,
+    ...(qualifier && { qualifier }),
+  };
+
+  let supplCursor = skipSpacesBack(citation, mainIndex);
+  if (supplCursor > 0 && citation[supplCursor - 1] === '則') {
+    supplCursor = skipSpacesBack(citation, supplCursor - 1);
+    if (supplCursor > 0 && citation[supplCursor - 1] === '附') {
+      const supplIndex = supplCursor - 1;
+      return [
+        {
+          index: supplIndex,
+          provision: citation.slice(supplIndex, addressEnd),
+          address: { ...mainAddress, scope: 'supplement' as const },
+          ...(qualifier && { qualifier }),
+        },
+        main,
+      ];
+    }
+  }
+  return [main];
 }
 
 /** Convert decimal, written kanji, and digit-by-digit kanji numerals without lossy rounding. */
@@ -199,24 +445,11 @@ export function parseAddress(
 function parseAddressMatch(match: RegExpExecArray): ProvisionAddress | undefined {
   const [, suppl, first, prefix, suffix, para, item, itemSuffix] = match;
   if (!first || (prefix && suffix)) return undefined;
-  const numbers = [first, ...(prefix || suffix || '').split('の').slice(1)].map(
-    parseJapaneseNumber,
+  return buildProvisionAddress(
+    suppl ? 'supplement' : 'main',
+    [first, ...(prefix || suffix || '').split('の').slice(1)],
+    para,
+    item,
+    (itemSuffix ?? '').split('の').slice(1),
   );
-  const paragraph = para ? parseJapaneseNumber(para) : undefined;
-  const itemNumber = item ? parseJapaneseNumber(item) : undefined;
-  const itemParts = (itemSuffix ?? '').split('の').slice(1).map(parseJapaneseNumber);
-  if (
-    numbers.some((number) => !number) ||
-    (para && !paragraph) ||
-    (item && !itemNumber) ||
-    itemParts.some((number) => !number)
-  )
-    return undefined;
-  const itemAddress = itemParts.length ? [itemNumber, ...itemParts].join('_') : itemNumber;
-  return {
-    article: numbers.join('_'),
-    scope: suppl ? 'supplement' : 'main',
-    ...(paragraph ? { paragraph } : {}),
-    ...(itemAddress ? { item: itemAddress } : {}),
-  };
 }

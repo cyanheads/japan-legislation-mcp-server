@@ -57,3 +57,45 @@ export function parseLawNumber(value: string) {
     arabic: `${era?.label ?? ''}${year}年${dateLabel}${issuer}${serialLabel}`,
   };
 }
+
+const actBillOrigins = ['0000000', '1000000', '0100000'] as const;
+const actSerialPattern = /^[1-9]\d{0,2}$/u;
+
+/**
+ * Derive candidate 15-character e-Gov Act IDs grouped by matching Japanese era.
+ * Each era group orders bill-origin codes by corpus frequency: Cabinet, House of
+ * Representatives, then House of Councillors.
+ */
+export function amendingActCandidates(
+  value: string,
+): { date?: string; eraGroups: string[][] } | undefined {
+  const parsed = parseLawNumber(value);
+  if (parsed?.issuer !== '法律' || !actSerialPattern.test(parsed.serialKey)) {
+    return undefined;
+  }
+  const serial = parsed.serialKey.padStart(3, '0');
+  const eraGroups: string[][] = [];
+
+  for (const [index, era] of eras.entries()) {
+    const nextEra = eras[index + 1];
+    const nextStartYear = nextEra ? Number(nextEra.start_date.slice(0, 4)) : Infinity;
+    if (parsed.era) {
+      if (era.code !== parsed.era || parsed.gregorianYear > nextStartYear) continue;
+    } else if (parsed.date) {
+      if (parsed.date < era.start_date || (nextEra && parsed.date >= nextEra.start_date)) {
+        continue;
+      }
+    } else {
+      const startYear = Number(era.start_date.slice(0, 4));
+      if (parsed.gregorianYear < startYear || parsed.gregorianYear > nextStartYear) continue;
+    }
+
+    const eraYear = parsed.gregorianYear - era.year_offset;
+    if (eraYear < 1 || eraYear > 99) continue;
+    const prefix = `${index + 1}${String(eraYear).padStart(2, '0')}AC`;
+    eraGroups.push(actBillOrigins.map((origin) => `${prefix}${origin}${serial}`));
+  }
+
+  if (!eraGroups.length) return undefined;
+  return { ...(parsed.date && { date: parsed.date }), eraGroups };
+}

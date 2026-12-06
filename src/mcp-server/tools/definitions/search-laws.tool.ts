@@ -60,19 +60,25 @@ const filters = z.object({
     'Latest promulgation date of the selected revision’s amendment, inclusive.',
   ),
   amendment_enforcement_from: optionalDate.describe(
-    'Earliest reported amendment enforcement date, inclusive. A date not yet fixed matches at e-Gov’s placeholder and is marked enforcement_date_placeholder.',
+    'Earliest reported amendment enforcement date, inclusive. A date not yet fixed matches at e-Gov’s placeholder and is marked enforcement_date_placeholder. Set asof on or after a future enforcement date to include revisions not yet in force.',
   ),
   amendment_enforcement_to: optionalDate.describe(
-    'Latest reported amendment enforcement date, inclusive. A date not yet fixed matches at e-Gov’s placeholder and is marked enforcement_date_placeholder.',
+    'Latest reported amendment enforcement date, inclusive. A date not yet fixed matches at e-Gov’s placeholder and is marked enforcement_date_placeholder. Set asof on or after a future enforcement date to include revisions not yet in force.',
   ),
   amendment_law_id: z
-    .string()
-    .trim()
-    .regex(/^[A-Za-z0-9]{15}$/u, 'Use a 15-character amending law ID with ASCII letters or digits.')
-    .toUpperCase()
-    .optional()
+    .preprocess(
+      (value) => (typeof value === 'string' ? value.trim() || undefined : value),
+      z
+        .string()
+        .regex(
+          /^[A-Za-z0-9]{15}$/u,
+          'Use a 15-character amending law ID with ASCII letters or digits.',
+        )
+        .toUpperCase()
+        .optional(),
+    )
     .describe(
-      'Exact 15-character e-Gov law ID of an amending Act. Select affected laws and their matched revisions. Use status all for every repeal status.',
+      'Exact 15-character e-Gov law ID of an amending Act. Select affected laws and their matched revisions. Use status all for every repeal status, and set asof on or after an expected enforcement date to include revisions not yet in force.',
     ),
   status: z
     .enum(['in_force', 'all', 'Repeal', 'Expire', 'Suspend', 'LossOfEffectiveness'])
@@ -144,7 +150,10 @@ export const searchLaws = tool('jplaw_search_laws', {
         asof: echoedDate,
       })
       .describe('Effective search filters and sort order.'),
-    notice: z.string().optional().describe('Paging or empty-result guidance when applicable.'),
+    notice: z
+      .string()
+      .optional()
+      .describe('Paging, date-view, or empty-result guidance when applicable.'),
     truncated: z
       .boolean()
       .optional()
@@ -249,19 +258,41 @@ export const searchLaws = tool('jplaw_search_laws', {
     });
 
     const { items, page } = paginate(matches, offset, limit);
+    const omitsFutureRevisions =
+      !input.asof &&
+      Boolean(
+        input.amendment_law_id ||
+          input.amendment_enforcement_from ||
+          input.amendment_enforcement_to,
+      );
+    const futureRevisionsNotice =
+      'Without asof, e-Gov omits revisions not yet in force; set asof on or after an expected enforcement date to include them.';
     const notices = [];
     if (requestedLimit !== limit) notices.push('The requested limit was reduced to 500.');
     if (offset && offset >= matches.length) {
       notices.push('This offset is past the results. Retry with offset 0.');
+      if (omitsFutureRevisions) notices.push(futureRevisionsNotice);
     } else if (!matches.length) {
-      notices.push('Try jplaw_search_laws with status all or fewer filters.');
+      if (omitsFutureRevisions) {
+        notices.push(
+          input.status === 'all'
+            ? futureRevisionsNotice
+            : `${futureRevisionsNotice} Also try status all or fewer filters.`,
+        );
+      } else {
+        notices.push('Try jplaw_search_laws with status all or fewer filters.');
+      }
       if (title && !/[\p{Script=Han}\p{Script=Hiragana}\p{Script=Katakana}]/u.test(title)) {
         notices.push('Check the spelling of the title or abbreviation in jplaw_search_laws.');
       } else if (title) {
         notices.push('Try jplaw_search_text for words in the body.');
       }
+    } else if (omitsFutureRevisions) {
+      notices.push(futureRevisionsNotice);
     }
-    ctx.enrich({ applied_filters: { ...input, title } });
+    const appliedFilters = { ...input, title };
+    if (appliedFilters.amendment_law_id === undefined) delete appliedFilters.amendment_law_id;
+    ctx.enrich({ applied_filters: appliedFilters });
     if (page.next_offset !== null) ctx.enrich({ truncated: true });
     if (notices.length) ctx.enrich.notice(notices.join(' '));
     return {
