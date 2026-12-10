@@ -63,7 +63,7 @@ Japan’s national legislation from the Digital Agency’s [e-Gov Law API v2](ht
 
 - `keyword` takes Japanese terms joined by a space (AND), `|` (OR), or `!` (NOT), or a `*`/`?` wildcard pattern without Boolean operators. Narrow with `law_types`, `categories`, `asof`, and `sections` (`mainprovision`, `supplprovision`, `amendsupplprovision`, `caption`, `enactstatement`, `relatedarticlenum`)
 - Up to 1,000 snippets per page, grouped by law and revision in law-ID order. Each carries its `section`, an `excerpt` with `highlights` ranges, and `excerpted` when the server shortened e-Gov’s preview; read complete text with `jplaw_get_law` or `jplaw_get_provision`
-- Supply `law` or `law_revision_id` for literal search within a revision. Matches include inline table and list text, article captions, and standalone paragraphs in the main text or supplements. Reopen any hit with its `selector` as `jplaw_get_law.part` and `scoped.revision.law_revision_id`. When a hit includes `address`, you can also pass it to `jplaw_get_provision`. Cross-law operators and classification filters are available in the cross-law search.
+- Supply `law` or `law_revision_id` for literal search within a revision. Matches include article captions and paragraph text, including headings, inline tables, and lists. Standalone paragraphs in the main text and supplements are searchable too. Reopen any hit with its `selector` as `jplaw_get_law.part` and `scoped.revision.law_revision_id`. When a hit includes `address`, you can also pass it to `jplaw_get_provision`. Cross-law operators and classification filters are available in the cross-law search.
 - Continue at `next_offset` with the same query. `incomplete: true` means the scan hit its deadline before filling the page, and such a page can be empty; `upstream_total_count` is e-Gov’s total before section filtering
 
 ---
@@ -71,7 +71,7 @@ Japan’s national legislation from the Digital Agency’s [e-Gov Law API v2](ht
 ### `jplaw_lookup_citation` <sub>tool</sub>
 
 - Each call resolves the first 25 `citations` and returns remaining inputs in `deferred`. Supply law numbers such as `平成15年法律第57号` (Japanese era or Gregorian year; kanji, Arabic, or full-width numerals), exact titles, abbreviations, or law IDs, each optionally followed by a 条/項/号 address and trailing sub-item markers or clause qualifiers such as `所得税法第二条第一項第三十号イ` or `民法第九十条ただし書`
-- One result per citation in input order, with `found`, `matched_form`, and the `law`, or `ambiguous: true` and `candidates`. A parsed address comes back as `address` and as a `provision` string for `jplaw_get_provision` (with any trailing marker or clause suffix in `qualifier`), and an unmatched amending Act number confirms its `amending_act` (`amendment_law_id`) when e-Gov lists it as an amendment of other laws
+- One result per citation in input order, with `found`, `matched_form`, and the `law`, or `ambiguous: true` and `candidates`. A parsed address comes back as `address` and as a `provision` string for `jplaw_get_provision` (with any trailing marker or clause suffix in `qualifier`), and e-Gov can confirm an amending Act by its number or exact ID even when it has no standalone text. A confirmed Act is returned in `amending_act` with its `amendment_law_id`
 
 ---
 
@@ -86,7 +86,7 @@ Japan’s national legislation from the Digital Agency’s [e-Gov Law API v2](ht
 ### `jplaw_get_provision` <sub>tool</sub>
 
 - Send Japanese addresses or structured coordinates in `provisions`. `第二条第三号` can omit 項 when the article has a sole first paragraph. A numbered `item` accepts `3`, `"3"`, or `"３"`. `第三号の二` uses `item: "3_2"` in coordinates. Each call reads the first 10 addresses and returns remaining inputs in `deferred`. Pass them back with the returned `revision.law_revision_id`.
-- One outcome per processed address in caller order, by `status`: `found` (Markdown text, caption, figures), `deleted` (the deletion label, which can cover a range of articles), `not_found` (with guidance, or `candidate_selectors` when several supplements match), or `outline` for a provision over 12,000 characters, listing its child addresses and the `selector` that reads it whole in `jplaw_get_law`. When e-Gov holds later `UnEnforced` revisions for the law, responses also include law-level `upcoming_revisions` earliest-first (with `enforcement_date_placeholder: true` when dates are placeholders)
+- One outcome per processed address in caller order, by `status`: `found` (Markdown text, caption, figures), `deleted` (the deletion label, which can cover a range of articles), `not_found` (with guidance, or `candidate_selectors` when several supplements match), or `outline` for a provision over 12,000 characters, listing its child addresses and the `selector` that reads it whole in `jplaw_get_law`. When revision history is available, responses also include any later `UnEnforced` revisions of the law in `upcoming_revisions`, earliest first (with `enforcement_date_placeholder: true` when dates are placeholders)
 
 ---
 
