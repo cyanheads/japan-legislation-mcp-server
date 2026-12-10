@@ -8,7 +8,7 @@ import { markdown } from '@cyanheads/mcp-ts-core/utils';
 
 /** Optional date allowing an unset form control. */
 export const optionalDate = z.preprocess(
-  (value) => (value === '' ? undefined : value),
+  (value) => (typeof value === 'string' && value.trim() === '' ? undefined : value),
   z.iso.date().optional(),
 );
 

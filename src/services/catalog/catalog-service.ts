@@ -19,6 +19,7 @@ import {
   revisionRefSchema,
 } from '@/services/egov/types.js';
 import { foldLawName } from './fold-law-name.js';
+import { type HistoryPriority, historyRefreshAdmission } from './history-refresh-admission.js';
 import { amendingActCandidates, parseLawNumber } from './law-number.js';
 
 const catalogEnvelope = z.object({
@@ -84,6 +85,7 @@ type PendingRefresh<T> = {
   promise: Promise<T>;
   controller: AbortController;
   waiters: number;
+  requiredWaiters: number;
 };
 
 const latestKey = '';
@@ -124,9 +126,11 @@ function awaitRefresh<T>(refresh: Promise<T>, signal: AbortSignal): Promise<T> {
 function awaitSharedRefresh<T>(
   entry: PendingRefresh<T>,
   signal: AbortSignal,
-  onOrphan?: () => void,
+  priority: HistoryPriority,
+  onOrphan: () => void,
 ): Promise<T> {
   entry.waiters += 1;
+  if (priority === 'required') entry.requiredWaiters += 1;
   return new Promise<T>((resolve, reject) => {
     let settled = false;
     const leave = () => {
@@ -134,11 +138,12 @@ function awaitSharedRefresh<T>(
       settled = true;
       signal.removeEventListener('abort', onAbort);
       entry.waiters -= 1;
+      if (priority === 'required') entry.requiredWaiters -= 1;
     };
     const onAbort = () => {
       leave();
       if (entry.waiters === 0) {
-        onOrphan?.();
+        onOrphan();
         entry.controller.abort(signal.reason);
       }
       reject(signal.reason);
@@ -294,8 +299,9 @@ function issuerMatches(cited: string, published: string, lawNumberType: string |
 export async function resolve(selector: string, signal: AbortSignal): Promise<Resolution> {
   signal.throwIfAborted();
   const exact = selector.trim();
-  const id = lawIdSchema.safeParse(exact.toUpperCase());
-  if (id.success) return { found: true, law_id: id.data, matched_form: 'law_id' };
+  if (/^[A-Za-z0-9]{15}$/.test(exact)) {
+    return { found: true, law_id: exact.toUpperCase(), matched_form: 'law_id' };
+  }
 
   if (!exact) return { found: false, guidance: missedSelectorGuidance };
   const cited = parseLawNumber(exact);
@@ -381,7 +387,17 @@ async function loadHistory(lawId: string, signal: AbortSignal): Promise<History>
 }
 
 /** Retrieve complete revision history in e-Gov's original newest-first order. */
-export async function revisions(lawId: string, signal: AbortSignal): Promise<History> {
+export function revisions(lawId: string, signal: AbortSignal): Promise<History>;
+export function revisions(
+  lawId: string,
+  signal: AbortSignal,
+  priority: 'optional',
+): Promise<History | undefined>;
+export async function revisions(
+  lawId: string,
+  signal: AbortSignal,
+  priority: HistoryPriority = 'required',
+): Promise<History | undefined> {
   signal.throwIfAborted();
   const cached = histories.get(lawId);
   if (cached && cached.expiresAt > Date.now()) return cached.value;
@@ -391,20 +407,28 @@ export async function revisions(lawId: string, signal: AbortSignal): Promise<His
   };
   const pending = historyRefreshes.get(lawId);
   if (pending && !pending.controller.signal.aborted) {
-    return await awaitSharedRefresh(pending, signal, () => clearPending(pending));
+    return await awaitSharedRefresh(pending, signal, priority, () => clearPending(pending));
   }
-  if (historyRefreshes.size >= maxHistoryRefreshes) {
+  const admission = historyRefreshAdmission(historyRefreshes, maxHistoryRefreshes, priority);
+  if (admission.status === 'defer') {
+    if (priority === 'optional') return undefined;
     throw serviceUnavailable('e-Gov law histories are loading. Retry shortly.');
+  }
+  if (admission.status === 'replace') {
+    historyRefreshes.delete(admission.lawId);
+    admission.refresh.controller.abort();
   }
   const controller = new AbortController();
   const entry: PendingRefresh<History> = {
     controller,
     waiters: 0,
+    requiredWaiters: 0,
     promise: loadHistory(
       lawId,
       AbortSignal.any([controller.signal, AbortSignal.timeout(historyRefreshTimeoutMs)]),
     )
       .then((value) => {
+        controller.signal.throwIfAborted();
         const oldest = histories.keys().next().value;
         if (oldest && histories.size >= maxHistoryEntries) histories.delete(oldest);
         histories.set(lawId, { value, expiresAt: Date.now() + historyLifetimeMs });
@@ -413,7 +437,7 @@ export async function revisions(lawId: string, signal: AbortSignal): Promise<His
       .finally(() => clearPending(entry)),
   };
   historyRefreshes.set(lawId, entry);
-  return await awaitSharedRefresh(entry, signal, () => clearPending(entry));
+  return await awaitSharedRefresh(entry, signal, priority, () => clearPending(entry));
 }
 
 /** Resolved amending Act metadata when an Act is absent as a standalone e-Gov document. */
@@ -444,6 +468,7 @@ type ConfirmedAmendment = {
 type ProbeOutcome =
   | { status: 'hit'; amendment: ConfirmedAmendment }
   | { status: 'miss' }
+  | { status: 'mismatch' }
   | { status: 'failed' };
 
 /** Per-batch deduplication cache for amending-Act candidate ID probes. */
@@ -487,11 +512,13 @@ async function probeAmendmentCandidate(
   const response = catalogEnvelope.safeParse(raw);
   if (!response.success) return { status: 'failed' };
   const page = response.data;
-  if (page.count !== page.laws.length) return { status: 'failed' };
+  if (page.count !== page.laws.length || page.total_count < page.laws.length) {
+    return { status: 'failed' };
+  }
   const firstRow = page.laws[0];
-  if (!firstRow) return { status: 'miss' };
+  if (!firstRow) return { status: page.total_count === 0 ? 'miss' : 'failed' };
   const revision = normalizeRevision(firstRow.revision_info);
-  if (revision.amendment_law_id !== candidateId) return { status: 'miss' };
+  if (revision.amendment_law_id !== candidateId) return { status: 'mismatch' };
   return {
     status: 'hit',
     amendment: {
@@ -519,6 +546,29 @@ function cachedProbe(
   return pending;
 }
 
+function amendingAct(amendment: ConfirmedAmendment): AmendingAct {
+  const { amendment_promulgate_date: _, ...metadata } = amendment;
+  return { ...metadata, guidance: amendingActGuidance };
+}
+
+/** Confirm a standalone-history miss for an exact upstream Act ID. */
+export async function confirmAmendingActId(
+  lawId: string,
+  callerSignal: AbortSignal,
+  cache: AmendmentProbeCache,
+  budgetSignal: AbortSignal,
+) {
+  callerSignal.throwIfAborted();
+  // e-Gov uses AC for the published Act number, regardless of bill origin.
+  if (!/^\d{3}AC\d{10}$/.test(lawId)) return { status: 'miss' } as const;
+  const outcome = await cachedProbe(lawId, callerSignal, cache, budgetSignal);
+  callerSignal.throwIfAborted();
+  if (outcome.status === 'hit') {
+    return { status: 'hit', amendment: amendingAct(outcome.amendment) } as const;
+  }
+  return { status: outcome.status === 'miss' ? 'miss' : 'failed' } as const;
+}
+
 /**
  * Confirm whether an unmatched whole-citation Act number identifies an amending Act on e-Gov.
  * Degrades best-effort on non-abort probe failures and bounded budgets while always propagating
@@ -543,7 +593,7 @@ export async function confirmAmendingAct(
       const outcome = await cachedProbe(candidateId, callerSignal, cache, budgetSignal);
       callerSignal.throwIfAborted();
       if (outcome.status === 'failed') return undefined;
-      if (outcome.status === 'miss') continue;
+      if (outcome.status !== 'hit') continue;
       if (!candidates.date || outcome.amendment.amendment_promulgate_date === candidates.date) {
         confirmed.push(outcome.amendment);
       }
@@ -553,11 +603,5 @@ export async function confirmAmendingAct(
   }
 
   const unique = confirmed[0];
-  if (!unique) return undefined;
-  return {
-    amendment_law_id: unique.amendment_law_id,
-    ...(unique.amendment_law_num && { amendment_law_num: unique.amendment_law_num }),
-    ...(unique.amendment_law_title && { amendment_law_title: unique.amendment_law_title }),
-    guidance: amendingActGuidance,
-  };
+  return unique && amendingAct(unique);
 }

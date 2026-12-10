@@ -34,8 +34,12 @@ export const versionFields = {
   ),
   law_revision_id: z
     .preprocess(
-      (value) => (typeof value === 'string' ? value.trim().toUpperCase() || undefined : value),
-      revisionIdSchema.optional(),
+      (value) => (typeof value === 'string' ? value.trim() || undefined : value),
+      z
+        .string()
+        .regex(/^[A-Za-z0-9]{15}_[0-9]{8}_[A-Za-z0-9]{15}$/)
+        .transform((value) => value.toUpperCase())
+        .optional(),
     )
     .describe(
       'Exact pinned revision ID from a law read or revision list. Mutually exclusive with asof.',
@@ -231,13 +235,13 @@ export async function upcomingRevisions(
   ]);
   let history: Awaited<ReturnType<typeof revisions>>;
   try {
-    history = await revisions(lawId, localSignal);
+    history = await revisions(lawId, localSignal, 'optional');
   } catch (error) {
     if (callerSignal.aborted) throw error;
     return undefined;
   }
   callerSignal.throwIfAborted();
-  if (!history.found) return undefined;
+  if (!history?.found) return undefined;
   const servedIndex = history.revisions.findIndex((row) => row.law_revision_id === revisionId);
   if (servedIndex <= 0) return undefined;
   const upcoming = history.revisions

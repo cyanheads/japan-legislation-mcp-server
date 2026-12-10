@@ -283,6 +283,10 @@ it.each(['404004', '404001'])(
   'accepts 25 citations with history miss %s and shares one request per ID',
   async (code) => {
     const fetchMock = stubFetch((url) => {
+      if (url.pathname === '/api/2/laws') {
+        expect(url.searchParams.get('amendment_law_id')).toBe(missingId);
+        return catalog([]);
+      }
       expect(url.search).toBe('?response_format=json');
       if (url.pathname === `/api/2/law_revisions/${secondId}`) {
         return Response.json({ law_info: second.law_info, revisions: [second.revision_info] });
@@ -299,7 +303,7 @@ it.each(['404004', '404001'])(
           : { citation, found: false, guidance: expect.stringContaining('law_numbers') },
       ),
     });
-    expect(fetchMock).toHaveBeenCalledTimes(2);
+    expect(fetchMock).toHaveBeenCalledTimes(3);
   },
 );
 
@@ -321,6 +325,123 @@ it('preserves an ordinal title and the original typography of a trailing supplem
         },
       ],
     },
+  );
+});
+
+it('resolves a Unicode title even when uppercasing it would produce an ID-shaped string', async () => {
+  const title = 'ß1234567890123';
+  const fetchMock = stubFetch((url) => {
+    if (url.pathname === '/api/2/laws') {
+      return catalog([{ ...first, revision_info: { ...first.revision_info, law_title: title } }]);
+    }
+    return Response.json({ code: '404001', message: '無し' }, { status: 404 });
+  });
+  expectSuccess(await runToolContract(lookup, { citations: [title] }), {
+    results: [
+      { citation: title, found: true, matched_form: 'law_title', law: { law_id: firstId } },
+    ],
+  });
+  expect(fetchMock).toHaveBeenCalledTimes(1);
+});
+
+it('keeps standalone and qualified law ID results ahead of amending Act confirmation', async () => {
+  const qualified = '508AC0000000060附則第一条';
+  const nonAct = '508CO0000000060';
+  const { requests } = routeEgovFetch((url) => {
+    if (url.pathname === '/api/2/laws') return catalog([]);
+    if (url.pathname === `/api/2/law_revisions/${secondId}`) {
+      return Response.json({ law_info: second.law_info, revisions: [second.revision_info] });
+    }
+    return Response.json({ code: '404001', message: '無し' }, { status: 404 });
+  });
+  expectSuccess(await runToolContract(lookup, { citations: [secondId, qualified, nonAct] }), {
+    results: [
+      { citation: secondId, found: true, matched_form: 'law_id' },
+      { citation: qualified, found: false },
+      { citation: nonAct, found: false },
+    ],
+  });
+  expect(requests.some((url) => url.searchParams.has('amendment_law_id'))).toBe(false);
+});
+
+it('confirms whole Act IDs and shares exact probes with Act numbers', async () => {
+  const cabinet = '508AC0000000060';
+  const representatives = '508AC1000000077';
+  const councillors = '507AC0100000064';
+  const future = '508AC0000000087';
+  const missing = '508AC0000000999';
+  const failed = '508AC0000000098';
+  const mismatched = '508AC0000000097';
+  const contradictory = '508AC0000000096';
+  const incomplete = '508AC0000000095';
+  const { requests } = routeEgovFetch((url) => {
+    if (url.pathname.startsWith('/api/2/law_revisions/')) {
+      return Response.json({ code: '404001', message: '無し' }, { status: 404 });
+    }
+    const id = url.searchParams.get('amendment_law_id');
+    if (id === failed) return Response.json({ code: '400001' }, { status: 400 });
+    if (!id || id === missing) return catalog([]);
+    if (id === incomplete) return catalog([], 1);
+    expect(url.searchParams.get('asof')).toBe('9999-12-31');
+    expect(url.searchParams.get('limit')).toBe('1');
+    return catalog(
+      [
+        {
+          ...second,
+          revision_info: {
+            ...second.revision_info,
+            amendment_law_id: id === mismatched ? cabinet : id,
+            current_revision_status: id === future ? 'UnEnforced' : 'CurrentEnforced',
+          },
+        },
+      ],
+      id === contradictory ? 0 : 1,
+    );
+  });
+  const citations = [
+    cabinet.toLowerCase(),
+    '令和8年法律第60号',
+    representatives,
+    councillors,
+    future,
+    missing,
+    failed,
+    mismatched,
+    contradictory,
+    incomplete,
+  ];
+  const result = await runToolContract(lookup, { citations });
+  expectSuccess(result, {
+    results: [
+      ...[cabinet, cabinet, representatives, councillors, future].map((id, index) => ({
+        citation: citations[index],
+        found: false,
+        amending_act: {
+          amendment_law_id: id,
+          guidance: expect.stringContaining('jplaw_search_laws'),
+        },
+      })),
+      { citation: missing, found: false, guidance: expect.stringContaining('law_numbers') },
+      { citation: failed, found: false, guidance: expect.stringContaining('Retry') },
+      { citation: mismatched, found: false, guidance: expect.stringContaining('Retry') },
+      { citation: contradictory, found: false, guidance: expect.stringContaining('Retry') },
+      { citation: incomplete, found: false, guidance: expect.stringContaining('Retry') },
+    ],
+  });
+  const last = lookup.output.parse(result.structuredContent).results.slice(-5);
+  for (const row of last) expect(row).not.toHaveProperty('amending_act');
+  expect(requests.flatMap((url) => url.searchParams.getAll('amendment_law_id')).sort()).toEqual(
+    [
+      cabinet,
+      representatives,
+      councillors,
+      future,
+      missing,
+      failed,
+      mismatched,
+      contradictory,
+      incomplete,
+    ].sort(),
   );
 });
 
@@ -996,6 +1117,34 @@ it('admits only four distinct active history refreshes and shares existing work'
   expect(mock).toHaveBeenCalledTimes(4);
   expectSuccess(await runToolContract(history, { law: missingId }), { found: false });
   expect(mock).toHaveBeenCalledTimes(5);
+});
+
+it('keeps a required reader attached when same-law optional enrichment cancels', async () => {
+  const { revisions } = await import('@/services/catalog/catalog-service.js');
+  const entered = Promise.withResolvers<void>();
+  const body = Promise.withResolvers<Response>();
+  const { fetchMock } = routeEgovFetch((_url, init) => {
+    entered.resolve();
+    init?.signal?.addEventListener('abort', () => body.reject(init.signal?.reason), { once: true });
+    return body.promise;
+  });
+  const optional = new AbortController();
+  const enrichment = revisions(secondId, optional.signal, 'optional');
+  await entered.promise;
+  const required = revisions(secondId, new AbortController().signal);
+  const cancelled = new DOMException('Optional reader stopped.', 'AbortError');
+  optional.abort(cancelled);
+  const discarded = expect(enrichment).rejects.toBe(cancelled);
+  body.resolve(Response.json({ law_info: second.law_info, revisions: [second.revision_info] }));
+  await discarded;
+  await expect(required).resolves.toMatchObject({ found: true, law: { law_id: secondId } });
+  await expect(
+    revisions(secondId, new AbortController().signal, 'optional'),
+  ).resolves.toMatchObject({
+    found: true,
+    law: { law_id: secondId },
+  });
+  expect(fetchMock).toHaveBeenCalledTimes(1);
 });
 
 it.each(['404004', '404001'])(
@@ -1960,28 +2109,34 @@ it('resolves amending Act numbers across bill-origin codes, UnEnforced acts, dat
   expect(amendQueries.some((id) => id.endsWith('1000'))).toBe(false);
 });
 
-it('propagates caller cancellation during amending-Act confirmation without degrading to a miss', async () => {
-  const entered = Promise.withResolvers<void>();
-  routeEgovFetch((url, init) => {
-    if (url.pathname === '/api/2/laws' && !url.searchParams.get('amendment_law_id')) {
-      return catalog([first, second]);
-    }
-    entered.resolve();
-    return new Promise<Response>((_resolve, reject) => {
-      init?.signal?.addEventListener('abort', () => reject(init.signal?.reason), { once: true });
+it.each(['令和8年法律第60号', '508AC0000000060'])(
+  'propagates cancellation during amending-Act confirmation for %s',
+  async (citation) => {
+    const entered = Promise.withResolvers<void>();
+    routeEgovFetch((url, init) => {
+      if (url.pathname.startsWith('/api/2/law_revisions/')) {
+        return Response.json({ code: '404001', message: '無し' }, { status: 404 });
+      }
+      if (url.pathname === '/api/2/laws' && !url.searchParams.get('amendment_law_id')) {
+        return catalog([first, second]);
+      }
+      entered.resolve();
+      return new Promise<Response>((_resolve, reject) => {
+        init?.signal?.addEventListener('abort', () => reject(init.signal?.reason), { once: true });
+      });
     });
-  });
 
-  const controller = new AbortController();
-  const pending = runToolContract(
-    lookup,
-    { citations: ['令和8年法律第60号'] },
-    { context: { signal: controller.signal } },
-  );
-  await entered.promise;
-  controller.abort(new DOMException('Caller cancelled lookup.', 'AbortError'));
-  expectError(await pending, JsonRpcErrorCode.RequestCancelled, 'Caller cancelled lookup.');
-});
+    const controller = new AbortController();
+    const pending = runToolContract(
+      lookup,
+      { citations: [citation] },
+      { context: { signal: controller.signal } },
+    );
+    await entered.promise;
+    controller.abort(new DOMException('Caller cancelled lookup.', 'AbortError'));
+    expectError(await pending, JsonRpcErrorCode.RequestCancelled, 'Caller cancelled lookup.');
+  },
+);
 
 it('covers supplement qualifiers, half-width/Unicode subitems, and amending-Act transition-year and error paths', async () => {
   const { requests } = routeEgovFetch((url) => {

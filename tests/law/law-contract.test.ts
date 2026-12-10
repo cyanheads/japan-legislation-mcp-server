@@ -31,6 +31,53 @@ const figureUrl = `https://laws.e-gov.go.jp/api/2/attachment/${revision}?src=.%2
 const updated = '2026-11-05T12:00:00+09:00';
 const current = wireLaw(lawId, 'Act', '新制度法');
 
+it('normalizes padded ASCII revision IDs before requesting law text', async () => {
+  const fetchMock = stubFetch((url) =>
+    url.pathname === `/api/2/law_revisions/${lawId}`
+      ? Response.json(wireHistory())
+      : Response.json(wireText()),
+  );
+  expectJsonResult(await runToolContract(law, { law_revision_id: ` ${revision.toLowerCase()} ` }), {
+    found: true,
+    revision: { law_revision_id: revision },
+  });
+  expect(String(fetchMock.mock.calls[0]?.[0])).toContain(`/law_data/${revision}?`);
+});
+
+it('rejects non-ASCII revision spellings before fetching and advertises mixed ASCII case', async () => {
+  const { searchText } = await import('@/mcp-server/tools/definitions/search-text.tool.js');
+  const fetchMock = stubFetch(() => Response.json(wireText()));
+  for (const law_revision_id of [
+    'ß1234567890123_20260101_000000000000000',
+    'ı12345678901234_20260101_000000000000000',
+    'Ａ12345678901234_20260101_000000000000000',
+  ]) {
+    expectError(
+      await runToolContract(law, { law_revision_id }),
+      JsonRpcErrorCode.InvalidParams,
+      'law_revision_id',
+    );
+    expectError(
+      await runToolContract(provision, { law_revision_id, provisions: ['第一条'] }),
+      JsonRpcErrorCode.InvalidParams,
+      'law_revision_id',
+    );
+    expectError(
+      await runToolContract(searchText, { law_revision_id, keyword: '法律' }),
+      JsonRpcErrorCode.InvalidParams,
+      'law_revision_id',
+    );
+  }
+  expect(fetchMock).not.toHaveBeenCalled();
+  for (const definition of [law, provision, searchText]) {
+    expect(
+      definition.input['~standard'].jsonSchema.input({ target: 'draft-2020-12' }),
+    ).toMatchObject({
+      properties: { law_revision_id: { pattern: '^[A-Za-z0-9]{15}_[0-9]{8}_[A-Za-z0-9]{15}$' } },
+    });
+  }
+});
+
 it('accepts blank optional version and part fields from form clients', async () => {
   const seen: URL[] = [];
   stubFetch((url) => {

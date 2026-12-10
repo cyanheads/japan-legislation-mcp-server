@@ -11,6 +11,7 @@ import {
   amendingActSchema,
   amendmentBatchBudgetMs,
   confirmAmendingAct,
+  confirmAmendingActId,
   resolve,
   revisions,
 } from '@/services/catalog/catalog-service.js';
@@ -37,7 +38,7 @@ const resultSchema = z.object({
   amending_act: amendingActSchema
     .optional()
     .describe(
-      'Confirmed amending Act metadata when a whole-citation Act number has no standalone catalog law.',
+      'Confirmed amending Act metadata when a whole-citation Act number or Act ID has no standalone law.',
     ),
   address: provisionAddressSchema
     .optional()
@@ -109,6 +110,24 @@ async function lookup(
   if (!law) {
     const confirmed = await revisions(resolution.law_id, signal);
     if (!confirmed.found) {
+      if (!address) {
+        const outcome = await confirmAmendingActId(
+          resolution.law_id,
+          signal,
+          amendmentCache,
+          amendmentBudget,
+        );
+        if (outcome.status === 'hit') {
+          return { citation, found: false, amending_act: outcome.amendment };
+        }
+        if (outcome.status === 'failed') {
+          return {
+            citation,
+            found: false,
+            guidance: 'e-Gov could not complete amending Act confirmation. Retry this citation.',
+          };
+        }
+      }
       return {
         citation,
         found: false,
@@ -138,7 +157,7 @@ async function lookup(
 export const lookupCitation = tool('jplaw_lookup_citation', {
   title: 'Look Up Japanese Law Citations',
   description:
-    'Resolve exact Japanese law titles, abbreviations, law IDs, and published numbers, optionally with a 条/項/号 address and sub-item or clause qualifier (イ, （１）, ただし書, 本文, 前段, 各号). Confirm unmatched whole-citation Act numbers as amending Acts in amending_act for jplaw_search_laws. Process 25 citations per call and return the rest in deferred. Accept era or Gregorian years and Arabic or kanji numerals. Call jplaw_get_provision to confirm the address in a revision.',
+    'Resolve exact Japanese law titles, abbreviations, law IDs, and published numbers, optionally with a 条/項/号 address and sub-item or clause qualifier (イ, （１）, ただし書, 本文, 前段, 各号). Confirm unmatched whole-citation Act numbers or Act IDs as amending Acts in amending_act for jplaw_search_laws. Process 25 citations per call and return the rest in deferred. Accept era or Gregorian years and Arabic or kanji numerals. Call jplaw_get_provision to confirm the address in a revision.',
   annotations: { readOnlyHint: true, idempotentHint: true, openWorldHint: true },
   input: z.object({
     citations: citationsSchema

@@ -154,7 +154,7 @@ const reference: Record<z.infer<typeof topicSchema>, Entry[]> = {
       code: '一部改正法',
       label: 'Amending Acts',
       detail:
-        'Pass an Act number such as 令和8年法律第60号 to jplaw_lookup_citation to confirm amending_act.amendment_law_id even when e-Gov omits the Act as a standalone document. Pass an amendment_law_id from jplaw_lookup_citation or jplaw_list_revisions to jplaw_search_laws with status all to include every repeal status; without asof, e-Gov omits revisions not yet in force, so set asof on or after an expected enforcement date to include UnEnforced revisions. Pass the amending law number directly as jplaw_get_law part to read that amendment 附則.',
+        'Pass a whole Act number such as 令和8年法律第60号 or its exact ID, 508AC0000000060, to jplaw_lookup_citation to confirm amending_act.amendment_law_id even when e-Gov omits the Act as a standalone document. Pass an amendment_law_id from jplaw_lookup_citation or jplaw_list_revisions to jplaw_search_laws with status all to include every repeal status; without asof, e-Gov omits revisions not yet in force, so set asof on or after an expected enforcement date to include UnEnforced revisions. Pass the amending law number directly as jplaw_get_law part to read that amendment 附則.',
     },
   ],
   upstream_errors: [
