@@ -1,6 +1,6 @@
 {
   "name": "@cyanheads/japan-legislation-mcp-server",
-  "version": "0.3.1",
+  "version": "0.4.0",
   "mcpName": "io.github.cyanheads/japan-legislation-mcp-server",
   "description": "Search Japanese national laws in e-Gov, read provisions as of a date, and trace amendments via MCP. STDIO or Streamable HTTP.",
   "type": "module",

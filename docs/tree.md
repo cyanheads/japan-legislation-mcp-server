@@ -1,6 +1,6 @@
 # japan-legislation-mcp-server - Directory Structure
 
-Generated on: 2026-12-01 17:00:19
+Generated on: 2026-12-10 09:41:20
 
 ```text
 japan-legislation-mcp-server/
@@ -27,6 +27,7 @@ japan-legislation-mcp-server/
 │   ├── 0.1.x/
 │   ├── 0.2.x/
 │   ├── 0.3.x/
+│   ├── 0.4.x/
 │   └── template.md
 ├── docs/
 │   └── design.md
@@ -161,6 +162,7 @@ japan-legislation-mcp-server/
 │   │   │   ├── catalog-filters.ts
 │   │   │   ├── catalog-service.ts
 │   │   │   ├── fold-law-name.ts
+│   │   │   ├── history-refresh-admission.ts
 │   │   │   └── law-number.ts
 │   │   ├── egov/
 │   │   │   ├── egov-client.ts
@@ -177,7 +179,9 @@ japan-legislation-mcp-server/
 │   └── index.ts
 ├── tests/
 │   ├── catalog/
-│   │   └── catalog-contract.test.ts
+│   │   ├── catalog-contract.test.ts
+│   │   ├── copied-citations.test.ts
+│   │   └── history-refresh-admission.test.ts
 │   ├── egov/
 │   │   ├── egov-transport.test.ts
 │   │   └── list-reference.test.ts
@@ -194,6 +198,7 @@ japan-legislation-mcp-server/
 │   ├── mcp-server/
 │   │   └── tools/
 │   │       └── definitions/
+│   │           ├── optional-dates.test.ts
 │   │           └── output-schemas.test.ts
 │   ├── prompts/
 │   ├── resources/

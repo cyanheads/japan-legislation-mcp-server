@@ -2,6 +2,10 @@
 
 All notable changes to this project. Each entry links to its full per-version file in [changelog/](changelog/).
 
+## [0.4.0](changelog/0.4.x/0.4.0.md) — 2026-12-10 · ⚠️ Breaking
+
+Resolve copied Japanese citations and exact amending Act IDs, and clarify empty search pages.
+
 ## [0.3.1](changelog/0.3.x/0.3.1.md) — 2026-12-05
 
 Resolve qualified citations and amending Acts, select amendment supplements by law number, surface upcoming revisions, and fix Node 24 XML decoding.

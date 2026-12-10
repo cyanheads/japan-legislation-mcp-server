@@ -1,7 +1,7 @@
 {
   "$schema": "https://json.schemastore.org/claude-code-plugin-manifest.json",
   "name": "japan-legislation-mcp-server",
-  "version": "0.3.1",
+  "version": "0.4.0",
   "description": "Search Japanese national laws in e-Gov, read provisions as of a date, and trace amendments via MCP. STDIO or Streamable HTTP.",
   "author": {
     "name": "cyanheads",
