@@ -8,7 +8,7 @@ import { z } from '@cyanheads/mcp-ts-core';
 import { eras } from '@/services/egov/reference.js';
 import { parseJapaneseNumber } from '@/services/law/provision-address.js';
 
-const numberToken = '[0-9０-９〇零一二三四五六七八九十百千]+';
+const numberToken = '[0-9〇零一二三四五六七八九十百千]+';
 const citationPattern = new RegExp(
   `^(明治|大正|昭和|平成|令和)?(元|${numberToken})年(?:(${numberToken})月(${numberToken})日)?(?:(.*?)第(${numberToken})号|(憲法)|(人事院規則)((?:${numberToken}[-―‐−－])+${numberToken}))$`,
   'u',
@@ -16,7 +16,7 @@ const citationPattern = new RegExp(
 
 /** A numbered instrument with its exact issuer label and optional promulgation date. */
 export function parseLawNumber(value: string) {
-  const match = citationPattern.exec(value);
+  const match = citationPattern.exec(value.normalize('NFKC').replace(/\s/gu, ''));
   if (!match?.[2]) return;
 
   const eraIndex = eras.findIndex(({ label }) => label === match[1]);

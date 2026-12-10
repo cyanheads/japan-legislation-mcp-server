@@ -107,7 +107,6 @@ const component = `(?:の${numeral})*`;
 const addressPattern = `(附則)?第(${numeral})(${component})条(${component})(?:第(${numeral})項)?(?:第(${numeral})号(${component}))?$`;
 const address = new RegExp(`^${addressPattern}`, 'u');
 
-const numeralChars = new Set('0123456789０１２３４５６７８９〇零一二三四五六七八九十百千万億兆');
 const irohaKatakana = new Set(
   'イロハニホヘトチリヌルヲワカヨタレソツネナラムウヰノオクヤマケフコエテアサキユメミシヱヒモセスン',
 );
@@ -132,26 +131,25 @@ const clauseQualifiers = [
   '各号',
 ] as const;
 
-function isSpaceCode(code: number): boolean {
-  return (
-    code === 0x20 ||
-    code === 0x3000 ||
-    (code >= 0x09 && code <= 0x0d) ||
-    code === 0xa0 ||
-    code === 0xfeff ||
-    (code >= 0x2000 && code <= 0x200a) ||
-    code === 0x2028 ||
-    code === 0x2029 ||
-    code === 0x202f ||
-    code === 0x205f ||
-    code === 0x1680
-  );
-}
-
 function skipSpacesBack(text: string, pos: number): number {
   let cursor = pos;
-  while (cursor > 0 && isSpaceCode(text.charCodeAt(cursor - 1))) cursor -= 1;
+  while (cursor > 0 && /\s/u.test(text.charAt(cursor - 1))) cursor -= 1;
   return cursor;
+}
+
+function codePointStartBack(text: string, end: number): number {
+  const last = text.charCodeAt(end - 1);
+  const previous = text.charCodeAt(end - 2);
+  return last >= 0xdc00 && last <= 0xdfff && previous >= 0xd800 && previous <= 0xdbff
+    ? end - 2
+    : end - 1;
+}
+
+function markerBack(text: string, pos: number, marker: string): number | undefined {
+  const end = skipSpacesBack(text, pos);
+  if (end === 0) return undefined;
+  const start = codePointStartBack(text, end);
+  return text.slice(start, end).normalize('NFKC') === marker ? start : undefined;
 }
 
 function isValidParenMarker(rawInner: string): boolean {
@@ -216,34 +214,39 @@ function readNumeralBack(
   text: string,
   endPos: number,
 ): { start: number; token: string } | undefined {
+  // One source code point can expand into several normalized digits. Keep source offsets.
   let start = endPos;
-  while (start > 0 && numeralChars.has(text[start - 1] ?? '')) start -= 1;
+  while (start > 0) {
+    const end = skipSpacesBack(text, start);
+    if (end === 0) break;
+    const digitStart = codePointStartBack(text, end);
+    if (!isNumeral.test(text.slice(digitStart, end).normalize('NFKC'))) break;
+    start = digitStart;
+  }
   if (start === endPos) return undefined;
-  return { start, token: text.slice(start, endPos) };
+  return { start, token: text.slice(start, endPos).replace(/\s/gu, '') };
 }
 
 function readPrefixedNumeralBack(
   text: string,
   endPos: number,
 ): { start: number; token: string } | undefined {
-  const num = readNumeralBack(text, skipSpacesBack(text, endPos));
+  const num = readNumeralBack(text, endPos);
   if (!num) return undefined;
-  const prefix = skipSpacesBack(text, num.start);
-  if (prefix === 0 || text[prefix - 1] !== '第') return undefined;
-  return { start: prefix - 1, token: num.token };
+  const prefix = markerBack(text, num.start, '第');
+  return prefix === undefined ? undefined : { start: prefix, token: num.token };
 }
 
 function readBranchesBack(text: string, endPos: number): { pos: number; tokens: string[] } {
   const tokens: string[] = [];
   let pos = endPos;
   for (;;) {
-    const numEnd = skipSpacesBack(text, pos);
-    const num = readNumeralBack(text, numEnd);
+    const num = readNumeralBack(text, pos);
     if (!num) break;
-    const noEnd = skipSpacesBack(text, num.start);
-    if (noEnd === 0 || text[noEnd - 1] !== 'の') break;
+    const separator = markerBack(text, num.start, 'の');
+    if (separator === undefined) break;
     tokens.push(num.token);
-    pos = noEnd - 1;
+    pos = separator;
   }
   tokens.reverse();
   return { pos, tokens };
@@ -308,9 +311,9 @@ export function citationAddresses(
   let itemBranchTokens: string[] = [];
 
   const maybeItemBranches = readBranchesBack(citation, pos);
-  const afterItemCheck = skipSpacesBack(citation, maybeItemBranches.pos);
-  if (afterItemCheck > 0 && citation[afterItemCheck - 1] === '号') {
-    const item = readPrefixedNumeralBack(citation, afterItemCheck - 1);
+  const itemMarker = markerBack(citation, maybeItemBranches.pos, '号');
+  if (itemMarker !== undefined) {
+    const item = readPrefixedNumeralBack(citation, itemMarker);
     if (!item) return [];
     itemToken = item.token;
     itemBranchTokens = maybeItemBranches.tokens;
@@ -320,18 +323,18 @@ export function citationAddresses(
   }
 
   let paragraphToken: string | undefined;
-  const paraCheck = skipSpacesBack(citation, pos);
-  if (paraCheck > 0 && citation[paraCheck - 1] === '項') {
-    const para = readPrefixedNumeralBack(citation, paraCheck - 1);
+  const paragraphMarker = markerBack(citation, pos, '項');
+  if (paragraphMarker !== undefined) {
+    const para = readPrefixedNumeralBack(citation, paragraphMarker);
     if (!para) return [];
     paragraphToken = para.token;
     pos = para.start;
   }
 
   const suffixBranches = readBranchesBack(citation, pos);
-  const articleCheck = skipSpacesBack(citation, suffixBranches.pos);
-  if (articleCheck === 0 || citation[articleCheck - 1] !== '条') return [];
-  const prefixBranches = readBranchesBack(citation, articleCheck - 1);
+  const articleMarker = markerBack(citation, suffixBranches.pos, '条');
+  if (articleMarker === undefined) return [];
+  const prefixBranches = readBranchesBack(citation, articleMarker);
   if (prefixBranches.tokens.length && suffixBranches.tokens.length) return [];
   const article = readPrefixedNumeralBack(citation, prefixBranches.pos);
   if (!article) return [];
@@ -354,11 +357,10 @@ export function citationAddresses(
     ...(qualifier && { qualifier }),
   };
 
-  let supplCursor = skipSpacesBack(citation, mainIndex);
-  if (supplCursor > 0 && citation[supplCursor - 1] === '則') {
-    supplCursor = skipSpacesBack(citation, supplCursor - 1);
-    if (supplCursor > 0 && citation[supplCursor - 1] === '附') {
-      const supplIndex = supplCursor - 1;
+  const supplementEnd = markerBack(citation, mainIndex, '則');
+  if (supplementEnd !== undefined) {
+    const supplIndex = markerBack(citation, supplementEnd, '附');
+    if (supplIndex !== undefined) {
       return [
         {
           index: supplIndex,
