@@ -60,6 +60,7 @@ const numberedContainer = /^(?:Subitem[1-9]\d*|Sublist[1-3])(?:Sentence)?$/u;
 const textElements = new Set([
   'Sentence',
   'ArticleCaption',
+  'ParagraphCaption',
   'TableHeaderColumn',
   'TableStructTitle',
   'RemarksLabel',

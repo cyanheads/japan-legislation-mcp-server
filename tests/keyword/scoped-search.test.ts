@@ -393,6 +393,68 @@ it('clips by code points around the first match and highlights the excerpt itsel
   );
 });
 
+it('indexes paragraph captions with their own body and replays both paragraph kinds', async () => {
+  const fresh = revisionId(actId, '20260801');
+  const caption = '<ParagraphCaption>（𠮷野の特例）</ParagraphCaption>';
+  const xml =
+    `<MainProvision><Chapter Num="1">${article(1, '第一条', paragraph(1, caption + sentence('給付')))}</Chapter></MainProvision>` +
+    `<SupplProvision AmendLawNum="令和八年法律第一号">${paragraph(2, caption + sentence('給付'))}</SupplProvision>`;
+  stubFetch((url) =>
+    url.pathname.startsWith('/api/2/law_revisions/')
+      ? Response.json({ law_info: current.law_info, revisions: [current.revision_info] })
+      : Response.json(wireText(xml, fresh)),
+  );
+  const query = { law_revision_id: fresh, keyword: '𠮷野 給付', limit: 1 };
+  const mainSelector = 'LawBody[1]/MainProvision[1]/Chapter[1]/Article[1]/Paragraph[1]';
+  const supplementSelector = 'LawBody[1]/SupplProvision[1]/Paragraph[1]';
+  const match = {
+    excerpt: '（𠮷野の特例）\n給付',
+    highlights: [
+      { start: 1, end: 3 },
+      { start: 8, end: 10 },
+    ],
+  };
+  expectJsonResult(await runToolContract(searchText, query), {
+    next_offset: 1,
+    scoped: {
+      total_count: 2,
+      matches: [{ ...match, selector: mainSelector, address: { article: '1', paragraph: 1 } }],
+    },
+  });
+  const second = await runToolContract(searchText, { ...query, offset: 1 });
+  expectJsonResult(second, {
+    next_offset: null,
+    scoped: { total_count: 2, matches: [{ ...match, selector: supplementSelector }] },
+  });
+  expect(second.structuredContent).not.toHaveProperty('scoped.matches.0.address');
+  for (const part of [mainSelector, supplementSelector]) {
+    expectJsonResult(await runToolContract(getLaw, { law_revision_id: fresh, part }), {
+      found: true,
+      units: [{ selector: part, markdown: expect.stringContaining('（𠮷野の特例）') }],
+    });
+  }
+});
+
+it('distinguishes a scoped miss from a past-end page with available matches', async () => {
+  const fresh = revisionId(actId, '20260901');
+  stubFetch(() =>
+    Response.json(
+      wireText(`<MainProvision>${paragraph(1, sentence('給付'))}</MainProvision>`, fresh),
+    ),
+  );
+  const query = { law_revision_id: fresh, offset: 1 };
+  expectJsonResult(await runToolContract(searchText, { ...query, keyword: '不明' }), {
+    scoped: { total_count: 0, matches: [] },
+    next_offset: null,
+    notices: ['No provisions match all terms in this revision.'],
+  });
+  expectJsonResult(await runToolContract(searchText, { ...query, keyword: '給付' }), {
+    scoped: { total_count: 1, matches: [] },
+    next_offset: null,
+    notices: ['Restart at offset zero to read available matches.'],
+  });
+});
+
 it.each([
   [
     { law: actId, keyword: '保険|年金' },

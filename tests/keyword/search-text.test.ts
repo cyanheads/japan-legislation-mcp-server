@@ -78,10 +78,41 @@ it('treats e-Gov 404001 as an empty page and only infers total zero at offset ze
   );
   const first = await runToolContract(searchText, { keyword: '存在しない語' });
   expectJsonResult(first, { groups: [], count: 0, next_offset: null, upstream_total_count: 0 });
+  expect(responseText(first)).not.toContain('offset zero');
   const pastEnd = await runToolContract(searchText, { keyword: '存在しない語', offset: 50 });
-  expectJsonResult(pastEnd, { groups: [], count: 0, offset: 50, next_offset: null });
+  expectJsonResult(pastEnd, {
+    groups: [],
+    count: 0,
+    offset: 50,
+    next_offset: null,
+    notices: [expect.any(String), 'Retry at offset zero to check whether this search has matches.'],
+  });
   expect(pastEnd.structuredContent).not.toHaveProperty('upstream_total_count');
   expect(fetchMock).toHaveBeenCalledTimes(2);
+});
+
+it('uses the reported total to give definite restart guidance', async () => {
+  stubFetch(() => Response.json({ items: [], total_count: 3, next_offset: null }));
+  expectJsonResult(await runToolContract(searchText, { keyword: '保険', offset: 3 }), {
+    count: 0,
+    upstream_total_count: 3,
+    next_offset: null,
+    notices: [expect.any(String), 'This offset is past the results. Retry with offset 0.'],
+  });
+});
+
+it('omits a whitespace-only asof from the request and echoed query', async () => {
+  const fetchMock = stubFetch((url) => {
+    expect(url.searchParams.has('asof')).toBe(false);
+    return Response.json({ items: [], total_count: 0, next_offset: null });
+  });
+  expectJsonResult(await runToolContract(searchText, { keyword: '保険', asof: ' \t ' }), {
+    query: { keyword: '保険' },
+  });
+  expect(fetchMock).toHaveBeenCalledOnce();
+  const schema = z.toJSONSchema(searchText.input, { io: 'input' });
+  expect(schema.properties?.asof).toMatchObject({ type: 'string', format: 'date' });
+  expect(schema.properties?.asof).not.toHaveProperty('anyOf');
 });
 
 it('accepts a keyword page without a reported upstream total', async () => {
@@ -89,6 +120,30 @@ it('accepts a keyword page without a reported upstream total', async () => {
   const result = await runToolContract(searchText, { keyword: '保険' });
   expectJsonResult(result, { count: 0, next_offset: null, incomplete: false });
   expect(result.structuredContent).not.toHaveProperty('upstream_total_count');
+});
+
+it('keeps ordinary filter guidance when a nonzero offset is within the upstream total', async () => {
+  const law = wireLaw(actId, 'Act', '対象法');
+  stubFetch((url) => {
+    expect(url.searchParams.get('offset')).toBe('1');
+    return Response.json({
+      total_count: 2,
+      next_offset: null,
+      items: [{ ...law, sentences: [{ position: 'mainprovision', text: '保険' }] }],
+    });
+  });
+  expectJsonResult(
+    await runToolContract(searchText, { keyword: '保険', offset: 1, sections: ['caption'] }),
+    {
+      count: 0,
+      upstream_total_count: 2,
+      next_offset: null,
+      notices: [
+        expect.any(String),
+        'Try Japanese terms, fewer section or law filters, or jplaw_search_laws for titles.',
+      ],
+    },
+  );
 });
 
 it('refills filtered short pages using the exact upstream cursor and full pages', async () => {

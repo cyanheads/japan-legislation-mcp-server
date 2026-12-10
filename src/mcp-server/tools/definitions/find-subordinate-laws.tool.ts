@@ -63,7 +63,10 @@ export const findSubordinateLaws = tool('jplaw_find_subordinate_laws', {
       .array(lawIdentitySchema.describe('Candidate parent law.'))
       .optional()
       .describe('Exact parent matches when the selector is ambiguous.'),
-    guidance: z.string().optional().describe('How to resolve an ambiguous or missing parent.'),
+    guidance: z
+      .string()
+      .optional()
+      .describe('Recovery for unresolved parents, empty results, or offsets past the results.'),
     instruments: z.array(matchSchema).describe('Matching instruments in law-ID order.'),
     query: input.describe('Applied selector, status and pagination.'),
     count: z.int().describe('Number of instruments returned.'),
@@ -72,7 +75,7 @@ export const findSubordinateLaws = tool('jplaw_find_subordinate_laws', {
     next_offset: z.int().nullable().describe('Offset of the next instrument, or null.'),
     attribution: z.string().describe('Source credit and processing statement.'),
   }),
-  enrichment: { notice: z.string().describe('How to interpret the evidence.') },
+  enrichment: { notice: z.string().optional().describe('How to interpret the evidence.') },
   errors: [
     {
       reason: 'not_an_act',
@@ -93,9 +96,6 @@ export const findSubordinateLaws = tool('jplaw_find_subordinate_laws', {
     const signal = AbortSignal.any([deadline, ctx.signal]);
     try {
       const resolved = await resolve(query.law, signal);
-      const notice =
-        'A title extension or an enactment-statement citation is evidence of a possible relationship. e-Gov provides no official parent link.';
-      ctx.enrich({ notice });
       const base = { query, attribution };
       const missing = {
         ...base,
@@ -112,6 +112,10 @@ export const findSubordinateLaws = tool('jplaw_find_subordinate_laws', {
       if (!parent)
         return { ...missing, guidance: 'Use jplaw_lookup_citation to resolve the parent Act.' };
       if (!parent.law_types.includes('Act')) throw ctx.fail('not_an_act');
+      ctx.enrich({
+        notice:
+          'A title extension or an enactment-statement citation is evidence of a possible relationship. e-Gov provides no official parent link.',
+      });
       const queryTitles = new Set(
         [parent.law_title, ...(parent.abbreviations ?? [])].flatMap((name) =>
           suffixes.map((suffix) => name + suffix),
@@ -157,6 +161,12 @@ export const findSubordinateLaws = tool('jplaw_find_subordinate_laws', {
       }
       matches.sort((a, b) => a.law.law_id.localeCompare(b.law.law_id, 'en'));
       const { items: instruments, page } = paginate(matches, query.offset, query.limit);
+      let guidance: string | undefined;
+      if (!matches.length)
+        guidance =
+          'Use jplaw_search_text with the published law number for citations in other sections.';
+      else if (query.offset >= matches.length)
+        guidance = 'This offset is past the results. Retry with offset 0.';
       return {
         ...base,
         found: true,
@@ -166,12 +176,7 @@ export const findSubordinateLaws = tool('jplaw_find_subordinate_laws', {
         truncated: page.next_offset !== null,
         total_count: page.total_count,
         next_offset: page.next_offset,
-        ...(!matches.length
-          ? {
-              guidance:
-                'Use jplaw_search_text with the published law number for citations in other sections.',
-            }
-          : {}),
+        ...(guidance ? { guidance } : {}),
       };
     } catch (error) {
       ctx.signal.throwIfAborted();

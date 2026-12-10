@@ -2,6 +2,8 @@
  * @fileoverview Implementing-instrument lookup using paged catalog and keyword fixtures.
  * @module tests/keyword/find-subordinate-laws.test
  */
+
+import { z } from '@cyanheads/mcp-ts-core';
 import { JsonRpcErrorCode } from '@cyanheads/mcp-ts-core/errors';
 import { runToolContract } from '@cyanheads/mcp-ts-core/testing';
 import { afterEach, beforeEach, expect, it, vi } from 'vitest';
@@ -161,7 +163,17 @@ it('joins exact enactment evidence and exact title extensions before paginating 
     notice,
   );
   const empty = await runToolContract(findSubordinateLaws, { law: actId, offset: 4 });
-  expectJsonResult(empty, { count: 0, total_count: 2, next_offset: null, instruments: [] }, notice);
+  expectJsonResult(
+    empty,
+    {
+      count: 0,
+      total_count: 2,
+      next_offset: null,
+      instruments: [],
+      guidance: 'This offset is past the results. Retry with offset 0.',
+    },
+    notice,
+  );
   expect(fetchMock).toHaveBeenCalledTimes(10);
 });
 
@@ -171,7 +183,14 @@ it('requires an exact Act and avoids fetching keyword evidence for unresolvable 
   );
   const fetchMock = stubFetch(respond);
   const miss = await runToolContract(findSubordinateLaws, { law: '個人情報' });
-  expectJsonResult(miss, { found: false, count: 0, next_offset: null, instruments: [] }, notice);
+  expectJsonResult(miss, {
+    found: false,
+    count: 0,
+    next_offset: null,
+    instruments: [],
+    guidance: expect.stringContaining('jplaw_search_laws'),
+  });
+  expect(miss.structuredContent).not.toHaveProperty('notice');
   const result = await runToolContract(findSubordinateLaws, { law: cabinetId });
   const hint = 'Call jplaw_search_laws with law_types Act to find the parent Act.';
   expectError(result, JsonRpcErrorCode.ValidationError, hint);
@@ -179,6 +198,40 @@ it('requires an exact Act and avoids fetching keyword evidence for unresolvable 
     error: { data: { reason: 'not_an_act', recovery: { hint } } },
   });
   expect(fetchMock).toHaveBeenCalledTimes(2);
+});
+
+it('declares the evidence notice as optional on successful responses', async () => {
+  const { findSubordinateLaws } = await import(
+    '@/mcp-server/tools/definitions/find-subordinate-laws.tool.js'
+  );
+  const schema = z.toJSONSchema(
+    z.object({ ...findSubordinateLaws.output.shape, ...findSubordinateLaws.enrichment }),
+  );
+  expect(schema.properties?.notice).toMatchObject({ type: 'string' });
+  expect(schema.required).not.toContain('notice');
+});
+
+it('preserves citation guidance when a resolved Act has no candidates at any offset', async () => {
+  const { findSubordinateLaws } = await import(
+    '@/mcp-server/tools/definitions/find-subordinate-laws.tool.js'
+  );
+  stubFetch((url) =>
+    url.pathname === '/api/2/laws'
+      ? Response.json({ laws: [parent], count: 1, total_count: 1, next_offset: null })
+      : Response.json({ code: '404001', message: '検索結果なし' }, { status: 404 }),
+  );
+  expectJsonResult(
+    await runToolContract(findSubordinateLaws, { law: actId, offset: 1 }),
+    {
+      found: true,
+      total_count: 0,
+      count: 0,
+      next_offset: null,
+      guidance:
+        'Use jplaw_search_text with the published law number for citations in other sections.',
+    },
+    notice,
+  );
 });
 
 it('surfaces an upstream keyword rejection through the declared recovery', async () => {

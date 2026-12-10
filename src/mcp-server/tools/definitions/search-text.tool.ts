@@ -4,7 +4,7 @@
  */
 import { tool, z } from '@cyanheads/mcp-ts-core';
 import { JsonRpcErrorCode } from '@cyanheads/mcp-ts-core/errors';
-import { echoedDate } from '@/services/catalog/catalog-filters.js';
+import { echoedDate, optionalDate } from '@/services/catalog/catalog-filters.js';
 import { categoryCodeSchema, coverageFloor, lawTypeSchema } from '@/services/egov/reference.js';
 import { attribution, lawIdentitySchema, revisionRefSchema } from '@/services/egov/types.js';
 import { previewSchema, scan } from '@/services/keyword/keyword-service.js';
@@ -42,10 +42,9 @@ const queryFields = {
     )
     .optional()
     .describe('Cross-law snippet sections. The search scans later pages to fill the limit.'),
-  asof: z
-    .union([z.literal(''), z.iso.date().describe('ISO calendar date.')])
-    .optional()
-    .describe('Calendar date YYYY-MM-DD from 2017-04-01. Omit for the current version.'),
+  asof: optionalDate.describe(
+    'Calendar date YYYY-MM-DD from 2017-04-01. Omit for the current version.',
+  ),
 };
 const groupSchema = z
   .object({
@@ -83,7 +82,7 @@ const scopedSchema = z
 export const searchText = tool('jplaw_search_text', {
   title: 'Search Japanese Law Text',
   description:
-    'Search Japanese statutes across laws for highlighted previews grouped by law. Filter with sections and continue with next_offset and the same filters. Read exact text with jplaw_get_law or jplaw_get_provision. Supply law or law_revision_id for literal search of paragraphs, their inline tables and lists, and article captions. Reopen a scoped match with its selector as jplaw_get_law.part or, when present, its address as a jplaw_get_provision.provisions entry. Pin the returned revision for reads and paging. Restart if revision.updated changes.',
+    'Search Japanese statutes across laws for highlighted previews grouped by law. Filter with sections and continue with next_offset and the same filters. Read exact text with jplaw_get_law or jplaw_get_provision. Supply law or law_revision_id for literal search of paragraphs with their headings, inline tables and lists, and article captions. Reopen a scoped match with its selector as jplaw_get_law.part or, when present, its address as a jplaw_get_provision.provisions entry. Pin the returned revision for reads and paging. Restart if revision.updated changes.',
   annotations: { readOnlyHint: true, idempotentHint: true, openWorldHint: true },
   input: z.object({
     ...queryFields,
@@ -223,8 +222,7 @@ export const searchText = tool('jplaw_search_text', {
       const notices: string[] = [];
       if (requested > limit) notices.push('Each scoped page serves up to 1000 matches.');
       if (!total) notices.push('No provisions match all terms in this revision.');
-      if (offset > 0 && offset >= total)
-        notices.push('Restart at offset zero to read available matches.');
+      else if (offset >= total) notices.push('Restart at offset zero to read available matches.');
       return {
         ...base,
         scoped: {
@@ -266,10 +264,16 @@ export const searchText = tool('jplaw_search_text', {
       notices.push(
         'The scan reached its deadline. Continue from next_offset with the same filters.',
       );
-    else if (!hits.length)
-      notices.push(
-        'Try Japanese terms, fewer section or law filters, or jplaw_search_laws for titles.',
-      );
+    else if (!hits.length) {
+      if (offset > 0 && total === undefined)
+        notices.push('Retry at offset zero to check whether this search has matches.');
+      else if (total && offset >= total)
+        notices.push('This offset is past the results. Retry with offset 0.');
+      else
+        notices.push(
+          'Try Japanese terms, fewer section or law filters, or jplaw_search_laws for titles.',
+        );
+    }
     return {
       groups,
       query,
