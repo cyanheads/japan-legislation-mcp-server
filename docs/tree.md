@@ -1,6 +1,6 @@
 # japan-legislation-mcp-server - Directory Structure
 
-Generated on: 2026-12-10 09:41:20
+Generated on: 2026-12-15 08:12:45
 
 ```text
 japan-legislation-mcp-server/
@@ -142,6 +142,8 @@ japan-legislation-mcp-server/
 │   └── japan-legislation-guide/
 │       └── SKILL.md
 ├── src/
+│   ├── config/
+│   │   └── server-config.ts
 │   ├── mcp-server/
 │   │   ├── prompts/
 │   │   │   └── definitions/
@@ -160,6 +162,7 @@ japan-legislation-mcp-server/
 │   ├── services/
 │   │   ├── catalog/
 │   │   │   ├── catalog-filters.ts
+│   │   │   ├── catalog-page.ts
 │   │   │   ├── catalog-service.ts
 │   │   │   ├── fold-law-name.ts
 │   │   │   ├── history-refresh-admission.ts
@@ -171,17 +174,21 @@ japan-legislation-mcp-server/
 │   │   ├── keyword/
 │   │   │   ├── keyword-service.ts
 │   │   │   └── scoped-search.ts
-│   │   └── law/
-│   │       ├── law-index.ts
-│   │       ├── law-service.ts
-│   │       ├── law-xml.ts
-│   │       └── provision-address.ts
+│   │   ├── law/
+│   │   │   ├── law-index.ts
+│   │   │   ├── law-service.ts
+│   │   │   ├── law-xml.ts
+│   │   │   └── provision-address.ts
+│   │   └── page-limit.ts
 │   └── index.ts
 ├── tests/
 │   ├── catalog/
+│   │   ├── amendment-filter.test.ts
 │   │   ├── catalog-contract.test.ts
 │   │   ├── copied-citations.test.ts
 │   │   └── history-refresh-admission.test.ts
+│   ├── config/
+│   │   └── page-limit.test.ts
 │   ├── egov/
 │   │   ├── egov-transport.test.ts
 │   │   └── list-reference.test.ts
@@ -226,6 +233,7 @@ japan-legislation-mcp-server/
 ├── server.json
 ├── tsconfig.build.json
 ├── tsconfig.json
+├── tsconfig.scripts.json
 └── vitest.config.ts
 ```
 

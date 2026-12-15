@@ -2,6 +2,10 @@
 
 All notable changes to this project. Each entry links to its full per-version file in [changelog/](changelog/).
 
+## [0.4.1](changelog/0.4.x/0.4.1.md) — 2026-12-15
+
+Follow filtered law searches without losing passages and trace each stage of an amending Act by its effective date.
+
 ## [0.4.0](changelog/0.4.x/0.4.0.md) — 2026-12-10 · ⚠️ Breaking
 
 Resolve copied Japanese citations and exact amending Act IDs, and clarify empty search pages.
