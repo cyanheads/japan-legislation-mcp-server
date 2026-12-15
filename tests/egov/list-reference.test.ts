@@ -94,6 +94,30 @@ it('explains e-Gov keyword error 400019 offline on both response surfaces', asyn
   expect(fetchMock).not.toHaveBeenCalled();
 });
 
+it.each([
+  ['law_types', 'repeal_status', /None.*UnEnforced.*in_force.*asof.*Japan/u],
+  ['coverage', '一部改正法', /may omit pending amendments.*new laws awaiting enforcement.*asof/u],
+] as const)('distinguishes repeal from enforcement in %s', async (topic, code, pattern) => {
+  const result = await runToolContract(listReference, { topic });
+  expect(result.structuredContent).toMatchObject({
+    entries: expect.arrayContaining([
+      expect.objectContaining({ code, detail: expect.stringMatching(pattern) }),
+    ]),
+  });
+  expect(responseText(result)).toMatch(pattern);
+});
+
+it('identifies the provisional date even when the reported date is missing', async () => {
+  const result = await runToolContract(listReference, { topic: 'identifiers' });
+  const fallback = /enforcement_date_placeholder.*amendment_scheduled_enforcement_date/u;
+  expect(result.structuredContent).toMatchObject({
+    entries: expect.arrayContaining([
+      expect.objectContaining({ detail: expect.stringMatching(fallback) }),
+    ]),
+  });
+  expect(responseText(result)).toMatch(fallback);
+});
+
 it('links an amending Act in revision history to the affected laws', async () => {
   const result = await runToolContract(listReference, { topic: 'coverage' });
   const pivot = /amendment_law_id.*jplaw_search_laws.*status.*all/u;

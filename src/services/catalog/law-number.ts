@@ -8,44 +8,59 @@ import { z } from '@cyanheads/mcp-ts-core';
 import { eras } from '@/services/egov/reference.js';
 import { parseJapaneseNumber } from '@/services/law/provision-address.js';
 
+/** Validate both the date in a citation and the date returned by an amendment probe. */
+export const promulgationDate = z.iso.date();
+
 const numberToken = '[0-9〇零一二三四五六七八九十百千]+';
 const citationPattern = new RegExp(
   `^(明治|大正|昭和|平成|令和)?(元|${numberToken})年(?:(${numberToken})月(${numberToken})日)?(?:(.*?)第(${numberToken})号|(憲法)|(人事院規則)((?:${numberToken}[-―‐−－])+${numberToken}))$`,
   'u',
 );
 
-/** A numbered instrument with its exact issuer label and optional promulgation date. */
-export function parseLawNumber(value: string) {
-  const match = citationPattern.exec(value.normalize('NFKC').replace(/\s/gu, ''));
-  if (!match?.[2]) return;
-
-  const eraIndex = eras.findIndex(({ label }) => label === match[1]);
+/** Validate a citation year and optional promulgation date within the stated era. */
+export function parseLawDate(
+  eraLabel: string | undefined,
+  yearToken: string,
+  monthToken?: string,
+  dayToken?: string,
+) {
+  const eraIndex = eras.findIndex(({ label }) => label === eraLabel);
   const era = eras[eraIndex];
-  const year = match[2] === '元' && era ? 1 : parseJapaneseNumber(match[2]);
-  const issuer = match[5] ?? match[7] ?? match[8];
-  if (!year || issuer === undefined || (!era && year < 1000)) return;
-  const serialTokens = match[6] ? [match[6]] : (match[9]?.split(/[-―‐−－]/u) ?? []);
-  const serials = serialTokens.map(parseJapaneseNumber);
-  if (serials.includes(undefined)) return;
-  const serialLabel = match[6] ? `第${serials[0]}号` : serials.join('―');
+  const year = yearToken === '元' && era ? 1 : parseJapaneseNumber(yearToken);
+  if (!year || (!era && year < 1000)) return;
 
   const gregorianYear = year + (era?.year_offset ?? 0);
   if (gregorianYear > 9999) return;
 
   let date: string | undefined;
   let dateLabel = '';
-  if (match[3] && match[4]) {
-    const month = parseJapaneseNumber(match[3]);
-    const day = parseJapaneseNumber(match[4]);
+  if (monthToken && dayToken) {
+    const month = parseJapaneseNumber(monthToken);
+    const day = parseJapaneseNumber(dayToken);
     if (!month || !day) return;
     date = `${gregorianYear}-${String(month).padStart(2, '0')}-${String(day).padStart(2, '0')}`;
-    if (!z.iso.date().safeParse(date).success) return;
+    if (!promulgationDate.safeParse(date).success) return;
     const followingEra = eras[eraIndex + 1];
     if (era && (date < era.start_date || (followingEra && date >= followingEra.start_date))) {
       return;
     }
     dateLabel = `${month}月${day}日`;
   }
+  return { era, year, gregorianYear, date, dateLabel };
+}
+
+/** A numbered instrument with its exact issuer label and optional promulgation date. */
+export function parseLawNumber(value: string) {
+  const match = citationPattern.exec(value.normalize('NFKC').replace(/\s/gu, ''));
+  if (!match?.[2]) return;
+  const parsed = parseLawDate(match[1], match[2], match[3], match[4]);
+  const issuer = match[5] ?? match[7] ?? match[8];
+  if (!parsed || issuer === undefined) return;
+  const { era, year, gregorianYear, date, dateLabel } = parsed;
+  const serialTokens = match[6] ? [match[6]] : (match[9]?.split(/[-―‐−－]/u) ?? []);
+  const serials = serialTokens.map(parseJapaneseNumber);
+  if (serials.includes(undefined)) return;
+  const serialLabel = match[6] ? `第${serials[0]}号` : serials.join('―');
 
   return {
     era: era?.code,

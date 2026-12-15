@@ -682,12 +682,20 @@ it('selects consolidated text by date and returns its superseded title and stage
       }),
     );
   });
-  expectJsonResult(await runToolContract(law, { law: '新制度法', asof: date }), {
-    found: true,
-    law: { law_title: '旧制度法' },
-    revision: { law_revision_id: historical, current_revision_status: 'PreviousEnforced', updated },
-    selection: { asof: date },
-  });
+  expectJsonResult(
+    await runToolContract(law, { law: '新制度法', asof: date }),
+    {
+      found: true,
+      law: { law_title: '旧制度法' },
+      revision: {
+        law_revision_id: historical,
+        current_revision_status: 'PreviousEnforced',
+        updated,
+      },
+      selection: { asof: date },
+    },
+    historyNotice(lawId),
+  );
   expectJsonResult(
     await runToolContract(provision, {
       law: '旧制度法',
@@ -820,10 +828,14 @@ it('marks a future-dated read whose enforcement date is e-Gov’s placeholder', 
         : wireText(lawBody, fixed),
     );
   });
-  expectJsonResult(await runToolContract(law, { law: lawId, asof: '2028-08-01' }), {
-    revision: { law_revision_id: pending, ...placeholder, enforcement_date_placeholder: true },
-    selection: { asof: '2028-08-01' },
-  });
+  expectJsonResult(
+    await runToolContract(law, { law: lawId, asof: '2028-08-01' }),
+    {
+      revision: { law_revision_id: pending, ...placeholder, enforcement_date_placeholder: true },
+      selection: { asof: '2028-08-01' },
+    },
+    historyNotice(lawId),
+  );
   const fixedRead = await runToolContract(law, { law: lawId, asof: '2027-04-01' });
   expectJsonResult(fixedRead, { revision: fixed });
   expect(fixedRead.structuredContent).not.toHaveProperty(
@@ -1374,6 +1386,85 @@ it('omits synthetic paragraph numbers when ParagraphNum is empty while preservin
   );
 });
 
+it('keeps a verified later enforced revision quiet and skips history for a part miss', async () => {
+  const fetchMock = stubFetch((url) =>
+    url.pathname === `/api/2/law_revisions/${lawId}`
+      ? Response.json(
+          wireHistory([
+            { ...current.revision_info, law_revision_id: revisionId(lawId, '20260301') },
+            { ...current.revision_info, current_revision_status: 'PreviousEnforced' },
+          ]),
+        )
+      : Response.json(wireText(lawBody, { current_revision_status: 'PreviousEnforced' })),
+  );
+  expectJsonResult(await runToolContract(law, { law_revision_id: revision, part: '別表第9' }), {
+    found: false,
+  });
+  expect(fetchMock).toHaveBeenCalledTimes(1);
+  const result = await runToolContract(law, { law_revision_id: revision });
+  expectJsonResult(result, { found: true });
+  expect(fetchMock).toHaveBeenCalledTimes(3);
+  expect(result.structuredContent).not.toHaveProperty('upcoming_revisions');
+  expect(result.structuredContent).not.toHaveProperty('notice');
+});
+
+function historyNotice(id: string) {
+  return `Could not verify upcoming revisions for ${id}. Retry with jplaw_list_revisions using this law ID.`;
+}
+
+it('keeps the deferred batch and warns when history omits the served revision', async () => {
+  const another = { ...current.revision_info, law_revision_id: revisionId(lawId, '20260301') };
+  stubFetch((url) =>
+    url.pathname === `/api/2/law_revisions/${lawId}`
+      ? Response.json(wireHistory([another]))
+      : Response.json(wireText()),
+  );
+  const result = await runToolContract(provision, {
+    law_revision_id: revision,
+    provisions: [...Array<string>(10).fill('第四条の三の二'), '第七条'],
+  });
+  expectJsonResult(
+    result,
+    { found: true, deferred: ['第七条'], provisions: Array(10).fill({ status: 'found' }) },
+    `Processed 10 of 11 provisions. Call again with deferred and the returned law_revision_id. ${historyNotice(lawId)}`,
+  );
+  expect(result.structuredContent).not.toHaveProperty('upcoming_revisions');
+});
+
+it.each(['defer', 'displace'])(
+  'warns when required refreshes %s the history check',
+  async (mode) => {
+    const { revisions } = await import('@/services/catalog/catalog-service.js');
+    const release = Promise.withResolvers<void>();
+    const controller = new AbortController();
+    const required: ReturnType<typeof revisions>[] = [];
+    let attempted = false;
+    vi.stubGlobal('fetch', async (url: URL, init: RequestInit) => {
+      const text = url.pathname.startsWith('/api/2/law_data/');
+      const optional = url.pathname === `/api/2/law_revisions/${lawId}`;
+      if ((mode === 'defer' && text) || (mode === 'displace' && optional)) {
+        for (const id of ['1', '2', '3', '4']) {
+          required.push(revisions(`502AC000000000${id}`, controller.signal));
+        }
+      }
+      if (text) return Response.json(wireText());
+      if (optional) {
+        attempted = true;
+        init.signal?.throwIfAborted();
+        return Response.json(wireHistory());
+      }
+      await release.promise;
+      return Response.json({ code: '404001', message: 'なし' }, { status: 404 });
+    });
+    const result = await runToolContract(law, { law_revision_id: revision, part: '本則' });
+    release.resolve();
+    expect(await Promise.all(required)).toMatchObject(Array(4).fill({ found: false }));
+    expect(attempted).toBe(mode === 'displace');
+    expectJsonResult(result, { found: true, view: 'text' }, historyNotice(lawId));
+    expect(result.structuredContent).not.toHaveProperty('upcoming_revisions');
+  },
+);
+
 it('reports law-level upcoming_revisions earliest-first across same-date and sparse UnEnforced rows and degrades best-effort', async () => {
   const stagedLawId = '507AC0000000056';
   const stagedCurrent = `${stagedLawId}_20250606_000000000000000`;
@@ -1650,7 +1741,11 @@ it('orders same-date UnEnforced revisions by /law_revisions position and propaga
     });
     await vi.advanceTimersByTimeAsync(6_000);
     const res = await pending;
-    expectJsonResult(res, { found: true, provisions: [{ status: 'found' }] });
+    expectJsonResult(
+      res,
+      { found: true, provisions: [{ status: 'found' }] },
+      historyNotice(freshLawId),
+    );
     expect(res.structuredContent).not.toHaveProperty('upcoming_revisions');
   }
   // Stalled /law_revisions also degrades cleanly on jplaw_get_law after the 5s local timeout
@@ -1678,7 +1773,7 @@ it('orders same-date UnEnforced revisions by /law_revisions position and propaga
   const stalledLawPending = runToolContract(law, { law_revision_id: stalledRev });
   await vi.advanceTimersByTimeAsync(6_000);
   const stalledLawRes = await stalledLawPending;
-  expectJsonResult(stalledLawRes, { found: true, view: 'outline' });
+  expectJsonResult(stalledLawRes, { found: true, view: 'outline' }, historyNotice(stalledLawId));
   expect(stalledLawRes.structuredContent).not.toHaveProperty('upcoming_revisions');
 
   // Caller abort during a stalled /law_revisions still rejects RequestCancelled

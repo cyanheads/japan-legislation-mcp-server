@@ -227,8 +227,13 @@ export async function upcomingRevisions(
   lawId: string,
   revisionId: string,
   callerSignal: AbortSignal,
-): Promise<UpcomingRevision[] | undefined> {
+): Promise<
+  { notice: string; upcoming?: never } | { notice?: never; upcoming: UpcomingRevision[] }
+> {
   callerSignal.throwIfAborted();
+  const unavailable = {
+    notice: `Could not verify upcoming revisions for ${lawId}. Retry with jplaw_list_revisions using this law ID.`,
+  };
   const localSignal = AbortSignal.any([
     callerSignal,
     AbortSignal.timeout(upcomingRevisionsTimeoutMs),
@@ -236,14 +241,14 @@ export async function upcomingRevisions(
   let history: Awaited<ReturnType<typeof revisions>>;
   try {
     history = await revisions(lawId, localSignal, 'optional');
-  } catch (error) {
-    if (callerSignal.aborted) throw error;
-    return undefined;
+  } catch {
+    callerSignal.throwIfAborted();
+    return unavailable;
   }
   callerSignal.throwIfAborted();
-  if (!history?.found) return undefined;
+  if (!history?.found) return unavailable;
   const servedIndex = history.revisions.findIndex((row) => row.law_revision_id === revisionId);
-  if (servedIndex <= 0) return undefined;
+  if (servedIndex < 0) return unavailable;
   const upcoming = history.revisions
     .slice(0, servedIndex)
     .filter((row) => row.current_revision_status === 'UnEnforced')
@@ -262,5 +267,5 @@ export async function upcomingRevisions(
         ...(row.enforcement_date_placeholder && { enforcement_date_placeholder: true as const }),
       }),
     );
-  return upcoming.length ? upcoming : undefined;
+  return { upcoming };
 }

@@ -4,7 +4,7 @@
  */
 import { z } from '@cyanheads/mcp-ts-core';
 import type { Element } from '@xmldom/xmldom';
-import { parseLawNumber } from '@/services/catalog/law-number.js';
+import { parseLawDate, parseLawNumber } from '@/services/catalog/law-number.js';
 import { elements, type Figure, renderXml } from './law-xml.js';
 import {
   isItemBranch,
@@ -34,7 +34,7 @@ export const canonicalSelector = /^LawBody\[1\](?:\/[A-Za-z][A-Za-z0-9]*\[[1-9]\
 const structureToken = new RegExp(`第(${numeral})(編|章|節|款|目)((?:の${numeral})*)`, 'gu');
 const leadingStructureToken = new RegExp(`^${structureToken.source}`, 'u');
 const leadingEraDate = new RegExp(
-  `^(?:明治|大正|昭和|平成|令和)(?:元|${numeral})年${numeral}月${numeral}日`,
+  `^(明治|大正|昭和|平成|令和)(元|${numeral})年(${numeral})月(${numeral})日`,
   'u',
 );
 
@@ -95,10 +95,14 @@ function normalizeLabel(label: string): string {
 
 function parseAmendmentLawNumber(raw: string) {
   const normalized = normalizeLabel(raw);
-  if (leadingEraDate.test(normalized)) {
+  const prefix = leadingEraDate.exec(normalized);
+  if (prefix?.[2]) {
     // Central Government Reform instruments prefix a promulgation date before a separate era-year number.
-    const trailing = parseLawNumber(normalized.replace(leadingEraDate, ''));
-    if (trailing) return trailing;
+    const trailing = parseLawNumber(normalized.slice(prefix[0].length));
+    if (trailing) {
+      const date = parseLawDate(prefix[1], prefix[2], prefix[3], prefix[4])?.date;
+      return { ...trailing, date };
+    }
   }
   return parseLawNumber(normalized);
 }
@@ -436,12 +440,21 @@ export class LawIndex {
     }
   }
 
-  /** Determine whether a selected part is in an amending supplement. */
-  isAmendmentSupplement(node: IndexedNode): boolean {
+  private selected(node: IndexedNode, suppliedDate?: string) {
+    let amendingLawNum: string | undefined;
     for (let current: IndexedNode | undefined = node; current; current = current.parent) {
-      if (current.entry.kind === 'SupplProvision') return !!current.entry.amending_law_num;
+      if (current.entry.kind === 'SupplProvision') {
+        amendingLawNum = current.entry.amending_law_num;
+        break;
+      }
     }
-    return false;
+    const publishedDate =
+      suppliedDate && amendingLawNum ? parseAmendmentLawNumber(amendingLawNum)?.date : undefined;
+    const dateNotice =
+      publishedDate && publishedDate !== suppliedDate
+        ? `The supplied promulgation date is ${suppliedDate}. The selected supplement lists ${publishedDate}.`
+        : undefined;
+    return { kind: 'found' as const, node, amendingLawNum, dateNotice };
   }
 
   /** Resolve a Japanese part label or the XML selector returned by this revision. */
@@ -450,13 +463,13 @@ export class LawIndex {
   ):
     | { kind: 'invalid' }
     | { kind: 'miss'; candidates: string[] }
-    | { kind: 'found'; node: IndexedNode } {
+    | ReturnType<LawIndex['selected']> {
     if (canonicalSelector.test(part)) {
       const node = this.nodes.get(part);
-      return node ? { kind: 'found', node } : { kind: 'miss', candidates: [] };
+      return node ? this.selected(node) : { kind: 'miss', candidates: [] };
     }
     const label = normalizeLabel(part);
-    if (label === '全部') return { kind: 'found', node: this.root };
+    if (label === '全部') return this.selected(this.root);
     const rootKind = rootPartKinds.get(label);
     const path = structurePath(part, true);
     const ordinal = normalizeAppendixOrdinal(label);
@@ -506,7 +519,7 @@ export class LawIndex {
     )
       return { kind: 'invalid' };
     return matches.length === 1 && matches[0]
-      ? { kind: 'found', node: matches[0] }
+      ? this.selected(matches[0], submittedLawNumber?.date)
       : { kind: 'miss', candidates: matches.map((node) => node.entry.selector) };
   }
 

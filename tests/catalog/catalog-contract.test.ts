@@ -5,7 +5,7 @@
 
 import { setImmediate } from 'node:timers/promises';
 import { JsonRpcErrorCode, serviceUnavailable } from '@cyanheads/mcp-ts-core/errors';
-import { runToolContract } from '@cyanheads/mcp-ts-core/testing';
+import { createMockContext, runToolContract } from '@cyanheads/mcp-ts-core/testing';
 import { afterEach, beforeEach, expect, it, vi } from 'vitest';
 import { type input, z } from 'zod';
 import type { listRevisions } from '@/mcp-server/tools/definitions/list-revisions.tool.js';
@@ -73,7 +73,10 @@ const second = {
     abbrev: '制度法, 新法',
     amendment_promulgate_date: '2020-04-01',
   },
-  current_revision_info: { law_revision_id: revisionId(secondId, '20190501') },
+  current_revision_info: {
+    law_revision_id: revisionId(secondId, '20190501'),
+    current_revision_status: 'CurrentEnforced',
+  },
 };
 
 const order = {
@@ -162,10 +165,12 @@ afterEach(() => {
   vi.useRealTimers();
 });
 
-it('advertises the 500-row effective limit through the SDK input schema', () => {
+it('advertises an integer with no maximum when the server clamps', () => {
   expect(search.input['~standard'].jsonSchema.input({ target: 'draft-2020-12' })).toMatchObject({
-    properties: { limit: { maximum: 500 } },
+    properties: { limit: { minimum: 1, type: 'integer' } },
   });
+  const schema = search.input['~standard'].jsonSchema.input({ target: 'draft-2020-12' });
+  expect(JSON.parse(JSON.stringify(schema))).not.toHaveProperty('properties.limit.maximum');
 });
 
 it('advertises the complete case-insensitive ASCII law ID for amendment filters', () => {
@@ -724,6 +729,385 @@ it('filters by inclusive dates and status on the requested asof view', async () 
 const amendmentId = '503AC0000000037';
 const unknownAmendmentId = '599AC9876543210';
 
+it.each([
+  ['missing', undefined, secondId],
+  ['unknown', 'Unknown', secondId],
+  ['null', null, secondId],
+  ['pending', 'UnEnforced', secondId],
+  ['superseded', 'PreviousEnforced', secondId],
+  ['another law', 'CurrentEnforced', firstId],
+  ['another terminal law', 'Repeal', firstId],
+] as const)('omits unconfirmed pointers (%s) in every view', async (_, status, id) => {
+  stubFetch(() =>
+    catalog([
+      {
+        ...second,
+        revision_info: { ...second.revision_info, amendment_law_id: amendmentId },
+        current_revision_info: {
+          law_revision_id: revisionId(id),
+          current_revision_status: status,
+        },
+      },
+    ]),
+  );
+  for (const query of [{}, { asof: '2020-01-01' }, { amendment_law_id: amendmentId }]) {
+    const result = await runToolContract(search, query);
+    expectSuccess(result, { laws: [{ revision: { current_revision_status: 'CurrentEnforced' } }] });
+    expect(result.structuredContent).not.toHaveProperty('laws.0.current_law_revision_id');
+    expect(responseText(result)).not.toContain('jplaw_list_revisions');
+  }
+});
+
+it('warns only for a returned superseded default revision even with a confirmed pointer', async () => {
+  const previous = {
+    ...order.revision_info,
+    current_revision_status: 'PreviousEnforced',
+    amendment_enforcement_date: '2020-01-01',
+  };
+  stubFetch(() =>
+    catalog([
+      second,
+      {
+        ...order,
+        revision_info: previous,
+        current_revision_info: { ...order.revision_info, law_revision_id: revisionId(orderId) },
+      },
+    ]),
+  );
+  for (const query of [{ limit: 1 }, { asof: '2020-01-01' }, { offset: 2 }]) {
+    const page = await runToolContract(search, query);
+    expectSuccess(page, { total_count: 2 });
+    expect(responseText(page)).not.toContain('jplaw_list_revisions');
+  }
+  const page = await runToolContract(search, {
+    limit: 1001,
+    amendment_enforcement_from: '2020-01-01',
+  });
+  expectSuccess(page, {
+    laws: [
+      {
+        revision: { law_revision_id: previous.law_revision_id },
+        current_law_revision_id: revisionId(orderId),
+      },
+    ],
+    notice: expect.stringMatching(/reduced to 1000.*asof.*PreviousEnforced.*jplaw_list_revisions/u),
+  });
+});
+
+it('rechecks the JST cutoff on a cached snapshot at midnight', async () => {
+  vi.useFakeTimers({ toFake: ['Date'] });
+  vi.setSystemTime(new Date('2026-12-24T14:59:59Z'));
+  const revision_info = {
+    ...second.revision_info,
+    current_revision_status: 'UnEnforced',
+    amendment_enforcement_date: '2026-12-25',
+  };
+  const fetchMock = stubFetch(() => catalog([{ ...second, revision_info }]));
+  const query = { amendment_enforcement_from: '2026-12-25' };
+  expectSuccess(await runToolContract(search, query), { laws: [], total_count: 0 });
+  expectSuccess(await runToolContract(search, { ...query, status: 'all' }), {
+    count: 1,
+    notice: expect.stringMatching(
+      /may omit pending amendments.*new laws awaiting enforcement.*asof/u,
+    ),
+  });
+  vi.setSystemTime(new Date('2026-12-24T15:00:00Z'));
+  expectSuccess(await runToolContract(search, query), { count: 1 });
+  expect(fetchMock).toHaveBeenCalledOnce();
+});
+
+it.each([
+  [undefined, '2030-01-01', true],
+  ['2030-01-01', '2030-01-01', true],
+  ['2030-01-01', '2029-01-01', false],
+] as const)(
+  'uses reported %s before provisional %s for in_force',
+  async (reported, scheduled, provisional) => {
+    const revision_info = {
+      ...second.revision_info,
+      current_revision_status: 'UnEnforced',
+      amendment_enforcement_date: reported,
+      amendment_scheduled_enforcement_date: scheduled,
+    };
+    stubFetch(() => catalog([{ ...second, revision_info }]));
+    expectSuccess(await runToolContract(search, { asof: '2029-12-31' }), { laws: [] });
+    for (const asof of ['2030-01-01', '2030-01-02']) {
+      const result = await runToolContract(search, { asof });
+      expectSuccess(result, { count: 1 });
+      if (provisional)
+        expect(result.structuredContent).toHaveProperty(
+          'laws.0.revision.enforcement_date_placeholder',
+          true,
+        );
+      else
+        expect(result.structuredContent).not.toHaveProperty(
+          'laws.0.revision.enforcement_date_placeholder',
+        );
+    }
+  },
+);
+
+it.each(['Repeal', 'Expire', 'Suspend', 'LossOfEffectiveness'] as const)(
+  'preserves explicit %s and all while excluding even surviving provisions from in_force',
+  async (status) => {
+    const revision_info = {
+      ...first.revision_info,
+      remain_in_force: true,
+      repeal_status: status,
+      amendment_enforcement_date: '2030-01-01',
+      amendment_law_id: amendmentId,
+    };
+    stubFetch(() => catalog([{ ...first, revision_info, current_revision_info: revision_info }]));
+    const asof = '2020-01-01';
+    for (const filter of [status, 'all'] as const) {
+      expectSuccess(await runToolContract(search, { asof, status: filter }), {
+        laws: [
+          {
+            law: { repeal_status: status },
+            current_law_revision_id: revision_info.law_revision_id,
+          },
+        ],
+      });
+    }
+    expectSuccess(await runToolContract(search, { asof }), { laws: [] });
+    const amendment = await runToolContract(search, { amendment_law_id: amendmentId, status });
+    expectSuccess(amendment, { count: 1 });
+    expect(amendment.structuredContent).not.toHaveProperty('laws.0.current_law_revision_id');
+  },
+);
+
+const unreported = { current_revision_status: null, updated: null, repeal_status: null };
+const unreportedRow = { ...second, revision_info: { ...second.revision_info, ...unreported } };
+
+it('keeps a revision with an update and status but no repeal report without a recheck', async () => {
+  const fetchMock = stubFetch(() => catalog([sparse]));
+  expectSuccess(await runToolContract(search, { status: 'all' }), {
+    laws: [
+      {
+        law: { law_id: sparseId },
+        revision: {
+          current_revision_status: 'CurrentEnforced',
+          updated: '2026-11-01T00:00:00+09:00',
+        },
+      },
+    ],
+  });
+  expectSuccess(await runToolContract(search, {}), { laws: [], total_count: 0 });
+  expect(fetchMock).toHaveBeenCalledTimes(1);
+});
+
+it('rejects explicit null catalog fields in history and amendment probes', async () => {
+  const { confirmAmendingAct } = await import('@/services/catalog/catalog-service.js');
+  const row = {
+    ...unreportedRow,
+    revision_info: { ...unreportedRow.revision_info, amendment_law_id: amendmentId },
+  };
+  stubFetch((url) =>
+    url.pathname.endsWith('/laws')
+      ? catalog([row])
+      : Response.json({ law_info: second.law_info, revisions: [row.revision_info] }),
+  );
+  expectError(
+    await runToolContract(history, { law: secondId }),
+    JsonRpcErrorCode.SerializationError,
+    'malformed law revision metadata',
+  );
+  expect(await confirmAmendingAct('令和三年法律第三十七号', new AbortController().signal)).toEqual({
+    status: 'failed',
+  });
+});
+
+it('confirms sparse catalog rows once, retaining titles without claiming status or a current ID', async () => {
+  const { requests } = routeEgovFetch((url) => {
+    if (url.searchParams.has('law_id')) return catalog([unreportedRow]);
+    return url.searchParams.get('offset') === '0'
+      ? catalog([first], 2, 1)
+      : catalog([unreportedRow], 2);
+  });
+  const title = '新制度法';
+  const all = await runToolContract(search, { status: 'all', title });
+  expectSuccess(all, {
+    laws: [
+      {
+        law: { law_id: secondId },
+        revision: {
+          law_revision_id: '501AC0000000001_20190501_000000000000000',
+          amendment_promulgate_date: '2020-04-01',
+          metadata_notice:
+            'e-Gov did not report current_revision_status, updated or repeal_status. All three are unknown.',
+        },
+      },
+    ],
+    total_count: 1,
+  });
+  for (const field of [
+    'current_law_revision_id',
+    'revision.current_revision_status',
+    'revision.updated',
+  ]) {
+    expect(all.structuredContent).not.toHaveProperty(`laws.0.${field}`);
+  }
+  expect(responseText(all)).not.toContain('"repeal_status":');
+  for (const status of ['in_force', 'Repeal'] as const) {
+    expectSuccess(await runToolContract(search, { status, title }), { total_count: 0, laws: [] });
+  }
+  expectSuccess(await runToolContract(lookup, { citations: [title] }), {
+    results: [{ found: true, law: { law_id: secondId }, matched_form: 'law_title' }],
+  });
+  expect(
+    requests.map((url) => [url.searchParams.get('offset'), url.searchParams.get('law_id')]),
+  ).toEqual([
+    ['0', null],
+    ['1', null],
+    ['0', secondId],
+  ]);
+});
+
+it('recovers metadata for the same historical amendment without losing the view filters', async () => {
+  const asof = '2020-06-01';
+  const { requests } = routeEgovFetch((url) => {
+    const row = url.searchParams.has('law_id') ? second : unreportedRow;
+    const revision_info = { ...row.revision_info, amendment_law_id: amendmentId };
+    return catalog([{ ...row, revision_info, current_revision_info: revision_info }]);
+  });
+  const result = await runToolContract(search, { asof, amendment_law_id: amendmentId });
+  expectSuccess(result, {
+    count: 1,
+    laws: [
+      {
+        law: { law_id: secondId, repeal_status: 'None' },
+        revision: {
+          current_revision_status: 'CurrentEnforced',
+          updated: '2026-11-01T00:00:00+09:00',
+        },
+        current_law_revision_id: '501AC0000000001_20190501_000000000000000',
+      },
+    ],
+  });
+  expect(responseText(result)).not.toContain('metadata_notice');
+  expect(requests).toHaveLength(2);
+  for (const url of requests)
+    expect(Object.fromEntries(url.searchParams)).toMatchObject({
+      asof,
+      amendment_law_id: amendmentId,
+      offset: '0',
+      limit: '1000',
+      order: 'law_info.law_id',
+    });
+  expect(requests[1]?.searchParams.get('law_id')).toBe(secondId);
+});
+
+it.each([
+  ['missing timestamp', { updated: undefined }],
+  ['absent repeal', { repeal_status: undefined }],
+  ['known repeal', { repeal_status: 'None' }],
+  ['known update', { updated: second.revision_info.updated }],
+  ['known status', { current_revision_status: 'CurrentEnforced' }],
+] as const)('rejects a partial null triple (%s) without a recheck', async (_, fields) => {
+  const fetchMock = stubFetch(() =>
+    catalog([{ ...second, revision_info: { ...unreportedRow.revision_info, ...fields } }]),
+  );
+  expectError(
+    await runToolContract(search, {}),
+    JsonRpcErrorCode.SerializationError,
+    'malformed law catalog metadata',
+  );
+  expect(fetchMock).toHaveBeenCalledTimes(1);
+});
+
+it.each([
+  ['wrong law', () => catalog([{ ...second, law_info: first.law_info }])],
+  ['wrong revision', () => catalog([{ ...second, revision_info: first.revision_info }])],
+  ['missing row', () => catalog([])],
+  ['extra row', () => catalog([second, second])],
+  ['wrong total', () => catalog([second], 2)],
+  ['wrong count', () => Response.json({ total_count: 1, count: 0, laws: [second] })],
+  ['continuation', () => catalog([second], 1, 1)],
+  [
+    'malformed',
+    () => catalog([{ ...second, revision_info: { ...second.revision_info, updated: null } }]),
+  ],
+] as const)('rejects a failed sparse confirmation (%s) and retries from zero', async (_, bad) => {
+  const { requests } = routeEgovFetch((url) =>
+    url.searchParams.has('law_id') ? bad() : catalog([unreportedRow]),
+  );
+  expectError(await runToolContract(search, {}), JsonRpcErrorCode.SerializationError, 'e-Gov');
+  expect(requests.map((url) => url.searchParams.get('law_id'))).toEqual([null, secondId]);
+  const { requests: retried } = routeEgovFetch(() => catalog([second]));
+  expectSuccess(await runToolContract(search, {}), { count: 1 });
+  expect(retried.map((url) => url.searchParams.get('offset'))).toEqual(['0']);
+});
+
+it('rejects a recheck that loses the requested amendment', async () => {
+  const row = {
+    ...unreportedRow,
+    revision_info: { ...unreportedRow.revision_info, amendment_law_id: amendmentId },
+  };
+  stubFetch((url) => catalog([url.searchParams.has('law_id') ? second : row]));
+  expectError(
+    await runToolContract(search, { amendment_law_id: amendmentId }),
+    JsonRpcErrorCode.SerializationError,
+    'did not confirm',
+  );
+});
+
+it('rejects a repeated sparse revision belonging to another law', async () => {
+  stubFetch(() => catalog([{ ...unreportedRow, law_info: first.law_info }]));
+  expectError(
+    await runToolContract(search, {}),
+    JsonRpcErrorCode.SerializationError,
+    'did not confirm',
+  );
+});
+
+it('preserves the upstream rejection on a later exact-law recheck and retries the whole view', async () => {
+  const other = { ...first, revision_info: { ...first.revision_info, ...unreported } };
+  const { requests } = routeEgovFetch((url) => {
+    const id = url.searchParams.get('law_id');
+    if (id === firstId) return catalog([first]);
+    if (id === secondId)
+      return Response.json({ code: '400001', message: '分類エラー' }, { status: 400 });
+    return catalog([other, unreportedRow]);
+  });
+  expectRecovery(
+    await runToolContract(search, {}),
+    JsonRpcErrorCode.InvalidParams,
+    'upstream_rejected_query',
+    'Call jplaw_list_reference with topic upstream_errors to check the reported code.',
+  );
+  expect(requests.map((url) => url.searchParams.get('law_id'))).toEqual([null, firstId, secondId]);
+  const { requests: retried } = routeEgovFetch(() => catalog([second]));
+  expectSuccess(await runToolContract(search, {}), { count: 1 });
+  expect(retried.map((url) => url.searchParams.get('offset'))).toEqual(['0']);
+});
+
+it('shares one deadline across pages and sparse confirmations and discards a timed-out refresh', async () => {
+  const deadline = new AbortController();
+  const timeout = AbortSignal.timeout;
+  let firstDeadline = true;
+  vi.spyOn(AbortSignal, 'timeout').mockImplementation((ms) => {
+    if (firstDeadline) {
+      firstDeadline = false;
+      expect(ms).toBe(47_000);
+      return deadline.signal;
+    }
+    return timeout(ms);
+  });
+  const { requests } = routeEgovFetch((url) => {
+    if (url.searchParams.has('law_id')) {
+      deadline.abort(new DOMException('Catalog deadline expired', 'TimeoutError'));
+      return catalog([second]);
+    }
+    return catalog([unreportedRow]);
+  });
+  const { snapshot } = await import('@/services/catalog/catalog-service.js');
+  const signal = new AbortController().signal;
+  await expect(snapshot(undefined, signal)).rejects.toMatchObject({ name: 'TimeoutError' });
+  expect(requests).toHaveLength(2);
+  stubFetch(() => catalog([second]));
+  expectSuccess(await runToolContract(search, {}), { count: 1 });
+});
+
 it('queries the amendment collection independently and applies local repeal status, sort and paging', async () => {
   const previous = {
     ...second.revision_info,
@@ -801,6 +1185,7 @@ it('queries the amendment collection independently and applies local repeal stat
   expect(search.output.parse(next.structuredContent).laws[0]).not.toHaveProperty(
     'current_law_revision_id',
   );
+  expect(responseText(next)).not.toContain('jplaw_list_revisions');
   expectSuccess(await runToolContract(search, { ...query, offset: 3 }), {
     laws: [],
     total_count: 2,
@@ -875,9 +1260,9 @@ it('forwards a historical or future asof and preserves the selected staged amend
 });
 
 it.each([undefined, amendmentId])(
-  'serves 500 results at and above the cap and keeps the final row reachable (amendment %s)',
+  'serves 1000 results at and above the cap and keeps the final row reachable (amendment %s)',
   async (id) => {
-    const rows = Array.from({ length: 501 }, (_, index) => {
+    const rows = Array.from({ length: 1001 }, (_, index) => {
       const serial = String(index + 1);
       const lawId = `501AC${serial.padStart(10, '0')}`;
       return {
@@ -896,39 +1281,46 @@ it.each([undefined, amendmentId])(
     }).reverse();
     const fetchMock = stubFetch((url) => {
       expect(url.searchParams.get('amendment_law_id')).toBe(id ?? null);
-      return catalog(rows);
+      const start = Number(url.searchParams.get('offset'));
+      expect(url.searchParams.get('limit')).toBe('1000');
+      return catalog(rows.slice(start, start + 1000), rows.length, start === 0 ? 1000 : undefined);
     });
     const filter = id ? { amendment_law_id: id } : {};
-    const exact = await runToolContract(search, { ...filter, limit: 500 });
-    const clamped = await runToolContract(search, { ...filter, limit: 501 });
+    expectSuccess(await runToolContract(search, { ...filter, limit: 501 }), {
+      limit: 501,
+      count: 501,
+      next_offset: 501,
+    });
+    const exact = await runToolContract(search, { ...filter, limit: 1000 });
+    const clamped = await runToolContract(search, { ...filter, limit: 2000 });
     for (const result of [exact, clamped]) {
-      expectSuccess(result, { limit: 500, count: 500, total_count: 501, next_offset: 500 });
+      expectSuccess(result, { limit: 1000, count: 1000, total_count: 1001, next_offset: 1000 });
       const { laws } = search.output.parse(result.structuredContent);
-      expect(laws).toHaveLength(500);
+      expect(laws).toHaveLength(1000);
       expect(laws[0]).toMatchObject({ law: { law_id: secondId } });
-      expect(laws[499]).toMatchObject({ law: { law_id: '501AC0000000500' } });
+      expect(laws[999]).toMatchObject({ law: { law_id: '501AC0000001000' } });
     }
     if (id) {
       expect(exact.structuredContent).toHaveProperty('notice', expect.stringContaining('asof'));
       expect(clamped.structuredContent).toHaveProperty(
         'notice',
-        expect.stringContaining('The requested limit was reduced to 500.'),
+        expect.stringContaining('Requested limit 2000 reduced to 1000.'),
       );
       expect(clamped.structuredContent).toHaveProperty('notice', expect.stringContaining('asof'));
     } else {
       expect(exact.structuredContent).not.toHaveProperty('notice');
       expect(clamped.structuredContent).toHaveProperty(
         'notice',
-        'The requested limit was reduced to 500.',
+        'Requested limit 2000 reduced to 1000.',
       );
     }
-    expectSuccess(await runToolContract(search, { ...filter, limit: 501, offset: 500 }), {
-      laws: [{ law: { law_id: '501AC0000000501' } }],
+    expectSuccess(await runToolContract(search, { ...filter, limit: 2000, offset: 1000 }), {
+      laws: [{ law: { law_id: '501AC0000001001' } }],
       count: 1,
-      total_count: 501,
+      total_count: 1001,
       next_offset: null,
     });
-    expect(fetchMock).toHaveBeenCalledTimes(id ? 3 : 1);
+    expect(fetchMock).toHaveBeenCalledTimes(id ? 8 : 2);
   },
 );
 
@@ -1885,6 +2277,177 @@ it('scans worst-case citation shapes in linear time across 64x growth', async ()
   }
 }, 0);
 
+it('keeps required ID query rejections, unexpected failures and caller cancellation fatal', async () => {
+  const input = { citations: [secondId] };
+  routeEgovFetch(() => Response.json({ code: '400001', message: 'bad' }, { status: 400 }));
+  expectRecovery(
+    await runToolContract(lookup, input),
+    JsonRpcErrorCode.InvalidParams,
+    'upstream_rejected_query',
+    'Call jplaw_list_reference with topic upstream_errors to check the reported code.',
+  );
+  const unexpected = new RangeError('History invariant failed');
+  routeEgovFetch(() => {
+    throw unexpected;
+  });
+  await expect(lookup.handler(input, createMockContext({ errors: lookup.errors }))).rejects.toBe(
+    unexpected,
+  );
+  const controller = new AbortController();
+  const reason = serviceUnavailable('Caller stopped waiting');
+  routeEgovFetch(() => {
+    controller.abort(reason);
+    return Response.json({});
+  });
+  await expect(
+    lookup.handler(input, createMockContext({ errors: lookup.errors, signal: controller.signal })),
+  ).rejects.toBe(reason);
+});
+
+const retryAmendment = 'e-Gov could not complete amending Act confirmation. Retry this citation.';
+const retryHistory =
+  'e-Gov could not confirm this law ID in revision history. Retry this citation.';
+
+it.each([503, 429, 408, 403, 422, 200])(
+  'isolates HTTP %i history failures from ordered citation siblings',
+  async (status) => {
+    vi.useFakeTimers();
+    const { requests } = routeEgovFetch((url) => {
+      if (url.pathname === '/api/2/laws') return catalog([first]);
+      if (url.pathname.endsWith(secondId)) {
+        return Response.json({ law_info: second.law_info, revisions: [second.revision_info] });
+      }
+      return Response.json({}, { status });
+    });
+    const qualified = `${missingId}第一条`;
+    const pending = runToolContract(lookup, {
+      citations: ['旧制度法', missingId, secondId, qualified],
+    });
+    await vi.advanceTimersByTimeAsync(12_000);
+    expectSuccess(await pending, {
+      results: [
+        { citation: '旧制度法', found: true, law: { law_id: firstId } },
+        { citation: missingId, found: false, guidance: retryHistory },
+        { citation: secondId, found: true, matched_form: 'law_id' },
+        { citation: qualified, found: false, guidance: retryHistory },
+      ],
+    });
+    expect(requests.some((url) => url.searchParams.has('amendment_law_id'))).toBe(false);
+    if (status === 503)
+      expect(requests.filter((url) => url.pathname.endsWith(missingId))).toHaveLength(3);
+  },
+);
+
+it('distinguishes a refused history refresh and a history deadline from confirmed misses', async () => {
+  const { revisions } = await import('@/services/catalog/catalog-service.js');
+  const controller = new AbortController();
+  const { requests } = routeEgovFetch(
+    (_url, init) =>
+      new Promise<Response>((_resolve, reject) => {
+        init?.signal?.addEventListener('abort', () => reject(init.signal?.reason), { once: true });
+      }),
+  );
+  const held = Promise.allSettled(
+    [firstId, secondId, sparseId, orderId].map((id) => revisions(id, controller.signal)),
+  );
+  const refused = await runToolContract(lookup, { citations: [missingId] });
+  controller.abort();
+  await held;
+  const timeout = AbortSignal.timeout;
+  vi.spyOn(AbortSignal, 'timeout').mockImplementation((ms) =>
+    ms === 30_000 ? AbortSignal.abort(new DOMException('Expired', 'TimeoutError')) : timeout(ms),
+  );
+  const expired = await runToolContract(lookup, { citations: [missingId] });
+  for (const result of [refused, expired]) {
+    expectSuccess(result, {
+      results: [{ citation: missingId, found: false, guidance: retryHistory }],
+    });
+  }
+  expect(
+    requests.every(
+      (url) => !url.pathname.endsWith(missingId) && !url.searchParams.has('amendment_law_id'),
+    ),
+  ).toBe(true);
+});
+
+it('uses completed amendment probes after expiry, requiring evidence for every relevant era', async () => {
+  const { confirmAmendingAct, confirmAmendingActId } = await import(
+    '@/services/catalog/catalog-service.js'
+  );
+  const cache: import('@/services/catalog/catalog-service.js').AmendmentProbeCache = new Map();
+  const caller = new AbortController().signal;
+  const expired = AbortSignal.abort();
+  const { requests } = routeEgovFetch((url) => {
+    const id = url.searchParams.get('amendment_law_id');
+    if (id === '508AC0000000060') return Response.json(capturedAmendment508_60);
+    if (id === '431AC0000000002')
+      return catalog([
+        { ...first, revision_info: { ...first.revision_info, amendment_law_id: id } },
+      ]);
+    return catalog([]);
+  });
+  for (const id of ['508AC0000000060', '431AC0000000002']) {
+    expect(await confirmAmendingActId(id, caller, cache, caller)).toMatchObject({ status: 'hit' });
+  }
+  expect(await confirmAmendingAct('令和8年法律第60号', caller, cache, expired)).toMatchObject({
+    status: 'hit',
+    amendment: { amendment_law_id: '508AC0000000060' },
+  });
+  expect(await confirmAmendingAct('2019年法律第2号', caller, cache, expired)).toEqual({
+    status: 'failed',
+  });
+  expect(requests).toHaveLength(2);
+});
+
+it('gives the same retry guidance for uncached Act numbers and IDs after expiry, excluding non-Acts', async () => {
+  const timeout = AbortSignal.timeout;
+  vi.spyOn(AbortSignal, 'timeout').mockImplementation((ms) =>
+    ms === 15_000 ? AbortSignal.abort() : timeout(ms),
+  );
+  const { requests } = routeEgovFetch((url) =>
+    url.pathname === '/api/2/laws'
+      ? catalog([])
+      : Response.json({ code: '404001', message: '無し' }, { status: 404 }),
+  );
+  const citations = ['令和8年法律第60号', '508AC0000000060', '令和8年政令第60号'];
+  expectSuccess(await runToolContract(lookup, { citations }), {
+    results: [
+      { citation: citations[0], found: false, guidance: retryAmendment },
+      { citation: citations[1], found: false, guidance: retryAmendment },
+      { citation: citations[2], found: false, guidance: expect.stringContaining('law_numbers') },
+    ],
+  });
+  expect(requests.some((url) => url.searchParams.has('amendment_law_id'))).toBe(false);
+});
+
+it('distinguishes incomplete amendment evidence from valid empty pages', async () => {
+  const { requests } = routeEgovFetch((url) => {
+    const id = url.searchParams.get('amendment_law_id');
+    if (id === '508AC0000000060') return catalog([], 0, 1);
+    if (id === '508AC0000000061') return Response.json({});
+    if (id === '508AC0000000062')
+      return catalog([
+        { ...first, revision_info: { ...first.revision_info, amendment_law_id: id } },
+      ]);
+    return catalog([]);
+  });
+  const citations = [
+    '令和8年法律第60号',
+    '令和8年法律第61号',
+    '令和8年7月17日法律第62号',
+    '令和8年法律第63号',
+  ];
+  expectSuccess(await runToolContract(lookup, { citations }), {
+    results: [
+      ...citations
+        .slice(0, 3)
+        .map((citation) => ({ citation, found: false, guidance: retryAmendment })),
+      { citation: citations[3], found: false, guidance: expect.stringContaining('law_numbers') },
+    ],
+  });
+  expect(requests.filter((url) => url.searchParams.has('amendment_law_id'))).toHaveLength(6);
+});
+
 it('resolves amending Act numbers across bill-origin codes, UnEnforced acts, dates, and batch deduplication', async () => {
   const byAmendment = new Map<string, unknown>([
     ['508AC0000000060', capturedAmendment508_60],
@@ -2061,7 +2624,7 @@ it('resolves amending Act numbers across bill-origin codes, UnEnforced acts, dat
       {
         citation: '令和8年法律第99号',
         found: false,
-        guidance: expect.stringContaining('law_numbers'),
+        guidance: retryAmendment,
       },
       {
         citation: '令和99年法律第999号',
@@ -2221,7 +2784,7 @@ it('covers supplement qualifiers, half-width/Unicode subitems, and amending-Act 
     '501AC0000000071',
   ]);
 
-  // Upstream query rejection during confirming /laws call degrades best-effort to a plain miss.
+  // Only the optional amendment probe can recover from a rejected query.
   const degraded = await runToolContract(lookup, { citations: ['新制度法', '令和8年法律第98号'] });
   expectSuccess(degraded, {
     results: [
@@ -2229,7 +2792,7 @@ it('covers supplement qualifiers, half-width/Unicode subitems, and amending-Act 
       {
         citation: '令和8年法律第98号',
         found: false,
-        guidance: expect.stringContaining('law_numbers'),
+        guidance: retryAmendment,
       },
     ],
   });
@@ -2301,7 +2864,7 @@ it('degrades amending-Act probes best-effort across upstream failures, enforces 
         {
           citation: unknownCitation,
           found: false,
-          guidance: expect.stringContaining('law_numbers'),
+          guidance: retryAmendment,
         },
       ],
     });
@@ -2326,6 +2889,9 @@ it('degrades amending-Act probes best-effort across upstream failures, enforces 
   const parsedBudget = lookup.output.parse(budgetRes.structuredContent);
   expect(parsedBudget.results).toHaveLength(25);
   expect(parsedBudget.results.every((item) => !item.found && !item.amending_act)).toBe(true);
+  expectSuccess(budgetRes, {
+    results: unknown25.map((citation) => ({ citation, guidance: retryAmendment })),
+  });
   const budgetProbeIds = budgetRequests
     .map((url) => url.searchParams.get('amendment_law_id'))
     .filter((id): id is string => id !== null);
@@ -2367,7 +2933,7 @@ it('degrades amending-Act probes best-effort across upstream failures, enforces 
       {
         citation: '2019年法律第2号',
         found: false,
-        guidance: expect.stringContaining('law_numbers'),
+        guidance: retryAmendment,
       },
     ],
   });

@@ -4,7 +4,7 @@
  */
 
 import { tool, z } from '@cyanheads/mcp-ts-core';
-import { JsonRpcErrorCode } from '@cyanheads/mcp-ts-core/errors';
+import { JsonRpcErrorCode, McpError } from '@cyanheads/mcp-ts-core/errors';
 
 import {
   type AmendmentProbeCache,
@@ -53,10 +53,29 @@ const resultSchema = z.object({
     .describe(
       'Sub-item marker or clause qualifier preserved from the citation (for example イ, （１）, ただし書, 本文, 前段, or 各号). Not passed to jplaw_get_provision.',
     ),
-  guidance: z.string().optional().describe('How to recover or verify a parsed address.'),
+  guidance: z
+    .string()
+    .optional()
+    .describe(
+      'How to retry an unavailable confirmation, resolve a miss or verify a parsed address.',
+    ),
 });
 const batchSize = 25;
 const citationsSchema = z.array(z.string());
+const retryAmendment = 'e-Gov could not complete amending Act confirmation. Retry this citation.';
+
+function historyUnavailable(error: unknown): boolean {
+  if (error instanceof Error && error.name === 'TimeoutError') return true;
+  if (!(error instanceof McpError) || error.data?.reason === 'upstream_rejected_query')
+    return false;
+  return (
+    typeof error.data?.status === 'number' ||
+    error.code === JsonRpcErrorCode.ServiceUnavailable ||
+    error.code === JsonRpcErrorCode.SerializationError ||
+    error.code === JsonRpcErrorCode.Timeout ||
+    error.code === JsonRpcErrorCode.RateLimited
+  );
+}
 
 async function lookup(
   citation: string,
@@ -87,13 +106,12 @@ async function lookup(
 
   if (!resolution.found) {
     if (!resolution.candidates && !address) {
-      const amendingAct = await confirmAmendingAct(exact, signal, amendmentCache, amendmentBudget);
-      if (amendingAct) {
-        return {
-          citation,
-          found: false,
-          amending_act: amendingAct,
-        };
+      const outcome = await confirmAmendingAct(exact, signal, amendmentCache, amendmentBudget);
+      if (outcome.status === 'hit') {
+        return { citation, found: false, amending_act: outcome.amendment };
+      }
+      if (outcome.status === 'failed') {
+        return { citation, found: false, guidance: retryAmendment };
       }
     }
     return {
@@ -108,7 +126,18 @@ async function lookup(
 
   let law = resolution.law;
   if (!law) {
-    const confirmed = await revisions(resolution.law_id, signal);
+    let confirmed: Awaited<ReturnType<typeof revisions>>;
+    try {
+      confirmed = await revisions(resolution.law_id, signal);
+    } catch (error) {
+      signal.throwIfAborted();
+      if (!historyUnavailable(error)) throw error;
+      return {
+        citation,
+        found: false,
+        guidance: 'e-Gov could not confirm this law ID in revision history. Retry this citation.',
+      };
+    }
     if (!confirmed.found) {
       if (!address) {
         const outcome = await confirmAmendingActId(
@@ -121,11 +150,7 @@ async function lookup(
           return { citation, found: false, amending_act: outcome.amendment };
         }
         if (outcome.status === 'failed') {
-          return {
-            citation,
-            found: false,
-            guidance: 'e-Gov could not complete amending Act confirmation. Retry this citation.',
-          };
+          return { citation, found: false, guidance: retryAmendment };
         }
       }
       return {

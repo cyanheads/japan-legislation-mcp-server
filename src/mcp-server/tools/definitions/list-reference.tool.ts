@@ -54,7 +54,7 @@ const reference: Record<z.infer<typeof topicSchema>, Entry[]> = {
       code: 'repeal_status',
       label: 'Repeal status',
       detail:
-        'None is in force. Expire and LossOfEffectiveness can report an e-Gov processing date.',
+        'None means no repeal or equivalent status. A revision can still be UnEnforced. The in_force filter requires None and excludes reported enforcement dates after asof or today in Japan. It uses the provisional date when the reported date is absent and retains undated rows. Expire and LossOfEffectiveness can report an e-Gov processing date.',
     },
   ],
   categories: entries(categories),
@@ -82,7 +82,7 @@ const reference: Record<z.infer<typeof topicSchema>, Entry[]> = {
       code: '415AC0000000057_20261102_508AC0000000062',
       label: 'Law revision ID (法令履歴ID)',
       detail:
-        'Three underscore-delimited components are the law ID, an eight-digit version date component, and the amending law ID. 000000000000000 marks no amending law. The date component is not a confirmed enforcement date. For timing, read the revision’s amendment_enforcement_date and comment; when enforcement_date_placeholder is true, that date is e-Gov’s placeholder and the actual date is not yet fixed.',
+        'Three underscore-delimited components are the law ID, an eight-digit version date component, and the amending law ID. 000000000000000 marks no amending law. Keep that suffix in revision IDs and omit it from amendment_law_id filters. Use a real amendment_law_id in jplaw_list_revisions to see each stage for one law. The date component is not a confirmed enforcement date. For timing, read the revision’s amendment_enforcement_date and comment. When enforcement_date_placeholder is true, amendment_scheduled_enforcement_date gives e-Gov’s provisional date even if amendment_enforcement_date is absent. The actual date is not yet fixed.',
     },
   ],
   provision_addresses: [
@@ -154,7 +154,7 @@ const reference: Record<z.infer<typeof topicSchema>, Entry[]> = {
       code: '一部改正法',
       label: 'Amending Acts',
       detail:
-        'Pass a whole Act number such as 令和8年法律第60号 or its exact ID, 508AC0000000060, to jplaw_lookup_citation to confirm amending_act.amendment_law_id even when e-Gov omits the Act as a standalone document. Pass an amendment_law_id from jplaw_lookup_citation or jplaw_list_revisions to jplaw_search_laws with status all to include every repeal status; without asof, e-Gov omits revisions not yet in force, so set asof on or after an expected enforcement date to include UnEnforced revisions. Pass the amending law number directly as jplaw_get_law part to read that amendment 附則.',
+        'Pass a whole Act number such as 令和8年法律第60号 or its exact ID, 508AC0000000060, to jplaw_lookup_citation to confirm amending_act.amendment_law_id even when e-Gov omits the Act as a standalone document. Pass an amendment_law_id from jplaw_lookup_citation or jplaw_list_revisions to jplaw_search_laws with status all to include every repeal status. The default view may omit pending amendments but can return new laws awaiting enforcement under status all. Set asof on or after the expected enforcement date to look for a pending amendment. Pass the amending law number directly as jplaw_get_law part to read that amendment 附則.',
     },
   ],
   upstream_errors: [

@@ -7,8 +7,10 @@ import { tool, z } from '@cyanheads/mcp-ts-core';
 import { JsonRpcErrorCode } from '@cyanheads/mcp-ts-core/errors';
 
 import {
+  amendmentIdFilter,
   dateInRange,
   echoedDate,
+  noAmendmentError,
   optionalDate,
   pageSchema,
   paginate,
@@ -16,9 +18,17 @@ import {
 } from '@/services/catalog/catalog-filters.js';
 import { resolve, revisions } from '@/services/catalog/catalog-service.js';
 import { coverageFloor, revisionStatuses } from '@/services/egov/reference.js';
-import { attribution, lawIdentitySchema, revisionRefSchema } from '@/services/egov/types.js';
+import {
+  attribution,
+  lawIdentitySchema,
+  noAmendmentId,
+  revisionRefSchema,
+} from '@/services/egov/types.js';
 
 const filters = z.object({
+  amendment_law_id: amendmentIdFilter.describe(
+    'Match every stage of one amending Act by its 15-character e-Gov ID from jplaw_lookup_citation or a revision. The all-zero placeholder identifies no Act.',
+  ),
   enforcement_from: optionalDate.describe(
     'Earliest reported amendment enforcement date, inclusive. A date not yet fixed matches at e-Gov’s placeholder and is marked enforcement_date_placeholder.',
   ),
@@ -75,12 +85,13 @@ export const listRevisions = tool('jplaw_list_revisions', {
   enrichment: {
     applied_filters: filters
       .extend({
+        amendment_law_id: z.string().optional().describe('Applied amending law ID, in uppercase.'),
         enforcement_from: echoedDate,
         enforcement_to: echoedDate,
         promulgation_from: echoedDate,
         promulgation_to: echoedDate,
       })
-      .describe('Effective date and status filters.'),
+      .describe('Effective amendment, date and status filters.'),
     notice: z.string().optional().describe('How to recover from an empty or overshot page.'),
     truncated: z
       .boolean()
@@ -89,6 +100,7 @@ export const listRevisions = tool('jplaw_list_revisions', {
   },
   enrichmentTrailer: { applied_filters: { render: renderAppliedFilters } },
   errors: [
+    noAmendmentError,
     {
       reason: 'invalid_date_range',
       code: JsonRpcErrorCode.ValidationError,
@@ -104,6 +116,7 @@ export const listRevisions = tool('jplaw_list_revisions', {
     },
   ],
   async handler({ law, offset, limit, ...input }, ctx) {
+    if (input.amendment_law_id === noAmendmentId) throw ctx.fail('no_amending_law');
     if (
       (input.enforcement_from &&
         input.enforcement_to &&
@@ -115,6 +128,7 @@ export const listRevisions = tool('jplaw_list_revisions', {
       throw ctx.fail('invalid_date_range', 'A date window starts after it ends.');
     }
 
+    if (input.amendment_law_id === undefined) delete input.amendment_law_id;
     ctx.enrich({ applied_filters: input });
     const common = { coverage_floor: coverageFloor, attribution };
     const resolution = await resolve(law, ctx.signal);
@@ -124,6 +138,7 @@ export const listRevisions = tool('jplaw_list_revisions', {
 
     const matching = history.revisions.filter(
       (row) =>
+        (!input.amendment_law_id || row.amendment_law_id === input.amendment_law_id) &&
         (!input.statuses?.length || input.statuses.includes(row.current_revision_status)) &&
         dateInRange(
           row.amendment_promulgate_date,
@@ -141,10 +156,14 @@ export const listRevisions = tool('jplaw_list_revisions', {
     );
     const { items, page } = paginate(matching, offset, limit);
     if (page.next_offset !== null) ctx.enrich({ truncated: true });
-    if (offset && offset >= matching.length) {
+    if (!matching.length) {
+      ctx.enrich.notice(
+        input.amendment_law_id
+          ? 'Try jplaw_list_revisions without amendment_law_id or with fewer date or status filters.'
+          : 'Try jplaw_list_revisions with fewer date or status filters.',
+      );
+    } else if (offset >= matching.length) {
       ctx.enrich.notice('This offset is past the results. Retry with offset 0.');
-    } else if (!matching.length) {
-      ctx.enrich.notice('Try jplaw_list_revisions with fewer date or status filters.');
     }
     return { found: true, law: history.law, revisions: items, page, ...common };
   },

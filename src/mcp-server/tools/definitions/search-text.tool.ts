@@ -4,12 +4,20 @@
  */
 import { tool, z } from '@cyanheads/mcp-ts-core';
 import { JsonRpcErrorCode } from '@cyanheads/mcp-ts-core/errors';
-import { echoedDate, optionalDate } from '@/services/catalog/catalog-filters.js';
+import {
+  echoedDate,
+  hasPreviousRevision,
+  optionalDate,
+  staleRevisionNotice,
+} from '@/services/catalog/catalog-filters.js';
 import { categoryCodeSchema, coverageFloor, lawTypeSchema } from '@/services/egov/reference.js';
 import { attribution, lawIdentitySchema, revisionRefSchema } from '@/services/egov/types.js';
-import { previewSchema, scan } from '@/services/keyword/keyword-service.js';
+import { maxPageSize, previewSchema, scan } from '@/services/keyword/keyword-service.js';
 import { scopedMatchSchema, searchScopedProvisions } from '@/services/keyword/scoped-search.js';
 import { document, versionFields } from '@/services/law/law-service.js';
+import { pageLimit } from '@/services/page-limit.js';
+
+const matchesPerPage = pageLimit(maxPageSize, 'snippets or scoped matches');
 
 const queryFields = {
   keyword: z
@@ -43,7 +51,7 @@ const queryFields = {
     .optional()
     .describe('Cross-law snippet sections. The search scans later pages to fill the limit.'),
   asof: optionalDate.describe(
-    'Calendar date YYYY-MM-DD from 2017-04-01. Omit for the current version.',
+    'Calendar date YYYY-MM-DD from 2017-04-01. Omit for e-Gov’s default view.',
   ),
 };
 const groupSchema = z
@@ -96,21 +104,16 @@ export const searchText = tool('jplaw_search_text', {
       .int()
       .nonnegative()
       .default(0)
-      .describe('Upstream snippet or scoped match offset. Pass the previous next_offset.'),
-    limit: z
-      .int()
-      .positive()
-      .default(25)
-      .meta({ maximum: 1000 })
       .describe(
-        'Maximum snippets or scoped matches per page. Values above 1000 are served at 1000.',
+        'Snippet position before section or compound law-type filtering, or scoped match offset. Pass the previous next_offset with the same filters.',
       ),
+    limit: matchesPerPage.input,
   }),
   output: z.object({
     groups: z
       .array(groupSchema)
       .describe(
-        'Cross-law previews grouped by law and revision in law-ID order. Empty in scoped mode.',
+        'Cross-law previews grouped by law and revision in law-ID order within each upstream page. Order can restart across pages. Empty in scoped mode.',
       ),
     scoped: scopedSchema,
     query: z
@@ -128,11 +131,13 @@ export const searchText = tool('jplaw_search_text', {
     next_offset: z
       .int()
       .nullable()
-      .describe('Next upstream snippet or scoped match offset, or null when exhausted.'),
+      .describe(
+        'First unread snippet position in grouped page order before local filters, or next scoped match offset. Null when exhausted.',
+      ),
     upstream_total_count: z
       .int()
       .optional()
-      .describe('Total reported by e-Gov before section filtering.'),
+      .describe('Total reported by e-Gov before section or compound law-type filtering.'),
     incomplete: z
       .boolean()
       .describe(
@@ -187,7 +192,7 @@ export const searchText = tool('jplaw_search_text', {
   ],
   async handler({ offset, limit: requested, asof, law, law_revision_id, ...fields }, ctx) {
     if (asof && asof < coverageFloor) throw ctx.fail('asof_before_coverage');
-    const limit = Math.min(requested, 1000);
+    const { limit, notice } = matchesPerPage.apply(requested, ctx);
     if (law || law_revision_id) {
       if (/[|!()*?]/u.test(fields.keyword)) throw ctx.fail('invalid_scoped_keyword_syntax');
       if (fields.sections?.length || fields.law_types?.length || fields.categories?.length)
@@ -200,6 +205,7 @@ export const searchText = tool('jplaw_search_text', {
         ...(asof ? { asof } : {}),
       };
       const base = { groups: [], query, offset, limit, incomplete: false, attribution };
+      const notices = notice ? [notice] : [];
       if (!result.found) {
         const { candidates, guidance } = result;
         return {
@@ -208,7 +214,7 @@ export const searchText = tool('jplaw_search_text', {
           count: 0,
           truncated: false,
           next_offset: null,
-          notices: [],
+          notices,
         };
       }
       const { matches, total } = searchScopedProvisions(
@@ -219,8 +225,6 @@ export const searchText = tool('jplaw_search_text', {
         ctx.signal,
       );
       const next = offset + matches.length < total ? offset + matches.length : null;
-      const notices: string[] = [];
-      if (requested > limit) notices.push('Each scoped page serves up to 1000 matches.');
       if (!total) notices.push('No provisions match all terms in this revision.');
       else if (offset >= total) notices.push('Restart at offset zero to read available matches.');
       return {
@@ -256,10 +260,10 @@ export const searchText = tool('jplaw_search_text', {
       else groups.push({ law: hit.law, revision: hit.revision, snippets: [hit.snippet] });
     }
     const notices = [
-      'Search previews are in law-ID order. e-Gov can shorten the source before the server receives it. Use jplaw_get_law to locate the full text.',
+      'Search previews are in law-ID order within each upstream page. Order can restart across pages. e-Gov can shorten the source before the server receives it. Use jplaw_get_law to locate the full text.',
     ];
-    if (requested > limit)
-      notices.push('This call serves up to 1000 snippets. Follow next_offset to continue.');
+    if (notice) notices.push(next === null ? notice : `${notice} Follow next_offset to continue.`);
+    if (!asof && groups.some(hasPreviousRevision)) notices.push(staleRevisionNotice);
     if (incomplete)
       notices.push(
         'The scan reached its deadline. Continue from next_offset with the same filters.',

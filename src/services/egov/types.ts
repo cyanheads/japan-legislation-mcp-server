@@ -16,6 +16,9 @@ export const lawIdSchema = z.string().regex(/^[A-Z0-9]{15}$/);
 /** The law ID, version date component, and amending law ID or zero placeholder. */
 export const revisionIdSchema = z.string().regex(/^[A-Z0-9]{15}_[0-9]{8}_[A-Z0-9]{15}$/);
 
+/** e-Gov can also return the no-amendment revision suffix in amendment_law_id. */
+export const noAmendmentId = '000000000000000';
+
 const wireText = z.string().nullish();
 const revisionStatus = z.enum(revisionStatuses);
 const repealStatus = z.enum(repealStatuses);
@@ -57,6 +60,18 @@ export const rawRevisionSchema = z.object({
   updated: z.iso.datetime({ offset: true }),
   ...amendmentFields,
 });
+
+/** Accept the explicit null triple only in catalog snapshots, subject to an exact-ID recheck. */
+export const rawCatalogRevisionSchema = z.union([
+  rawRevisionSchema,
+  rawRevisionSchema.extend({
+    current_revision_status: z.null(),
+    updated: z.null(),
+    repeal_status: z.null(),
+  }),
+]);
+
+type CatalogRevision = z.infer<typeof rawCatalogRevisionSchema>;
 
 /** Stable law identifiers joined with metadata from the selected revision. */
 export const lawIdentitySchema = z
@@ -122,10 +137,23 @@ export const revisionRefSchema = z
       .boolean()
       .optional()
       .describe(
-        'True when both dates carry e-Gov’s placeholder for an unfixed date. Omitted otherwise.',
+        'True when e-Gov supplies a provisional date without a different reported enforcement date. Omitted otherwise.',
       ),
   })
   .meta({ id: 'LawRevision' });
+
+const missingMetadata =
+  'e-Gov did not report current_revision_status, updated or repeal_status. All three are unknown.';
+
+/** Catalog results alone may lack both status and timestamp after an exact-law recheck. */
+export const catalogRevisionSchema = revisionRefSchema
+  .partial({ current_revision_status: true, updated: true })
+  .extend({
+    metadata_notice: z
+      .literal(missingMetadata)
+      .optional()
+      .describe('Identifies unknown metadata after checking this revision by law ID.'),
+  });
 
 /** Normalized law identity. */
 export type LawIdentity = z.infer<typeof lawIdentitySchema>;
@@ -176,7 +204,7 @@ export type UpcomingRevision = z.infer<typeof upcomingRevisionSchema>;
 /** Combine a law's stable fields with its selected revision fields. */
 export function normalizeLaw(
   law: z.infer<typeof rawLawInfoSchema>,
-  revision: z.infer<typeof rawRevisionSchema>,
+  revision: CatalogRevision,
 ): LawIdentity {
   const lawType = revision.law_type || law.law_type;
   const repealDate = revision.repeal_date || undefined;
@@ -208,15 +236,16 @@ export function normalizeLaw(
  * and reports the same placeholder as `amendment_enforcement_date`; a different reported date
  * is taken as fixed.
  */
-export function normalizeRevision(revision: z.infer<typeof rawRevisionSchema>): RevisionRef {
+function revisionDetails(revision: CatalogRevision) {
   const placeholder = revision.amendment_scheduled_enforcement_date;
   const reported = revision.amendment_enforcement_date;
   return {
     law_revision_id: revision.law_revision_id,
-    current_revision_status: revision.current_revision_status,
-    updated: revision.updated,
     law_title: revision.law_title,
-    amendment_law_id: revision.amendment_law_id || undefined,
+    ...(revision.amendment_law_id &&
+      revision.amendment_law_id !== noAmendmentId && {
+        amendment_law_id: revision.amendment_law_id,
+      }),
     amendment_law_num: revision.amendment_law_num || undefined,
     amendment_law_title: revision.amendment_law_title || undefined,
     amendment_promulgate_date: revision.amendment_promulgate_date || undefined,
@@ -227,4 +256,22 @@ export function normalizeRevision(revision: z.infer<typeof rawRevisionSchema>): 
     ...(placeholder &&
       (!reported || reported === placeholder) && { enforcement_date_placeholder: true }),
   };
+}
+
+/** History, text and keyword records always carry a timestamp and current status. */
+export function normalizeRevision(revision: z.infer<typeof rawRevisionSchema>): RevisionRef {
+  return {
+    ...revisionDetails(revision),
+    current_revision_status: revision.current_revision_status,
+    updated: revision.updated,
+  };
+}
+
+/** Preserve metadata uncertainty only after confirming the same catalog revision. */
+export function normalizeCatalogRevision(
+  revision: CatalogRevision,
+): z.infer<typeof catalogRevisionSchema> {
+  return revision.current_revision_status === null
+    ? { ...revisionDetails(revision), metadata_notice: missingMetadata }
+    : normalizeRevision(revision);
 }

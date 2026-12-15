@@ -37,10 +37,11 @@ const body = `
 
 let law: typeof getLaw;
 
-function stubLawBody(body: string) {
+function stubLawBody(body: string, malformedHistory = false) {
   const metadata = wireLaw(lawId, 'Act', '新制度法');
   stubFetch((url) => {
     if (url.pathname === `/api/2/law_revisions/${lawId}`) {
+      if (malformedHistory) return Response.json({});
       return Response.json({
         law_info: metadata.law_info,
         revisions: [metadata.revision_info],
@@ -89,6 +90,66 @@ it('defaults to a full outline without a part and text with a part', async () =>
     selection: { selector: article, include_amendment_suppl: false },
     units: [{ selector: article, markdown: expect.stringContaining('契約本文。') }],
   });
+});
+
+it.each(['outline', 'text'] as const)(
+  'caps %s entries and preserves a history warning',
+  async (view) => {
+    // Force the main provision past the text split threshold while keeping each article intact.
+    const articles = Array.from(
+      { length: 151 },
+      (_, i) =>
+        `<Article Num="${i + 1}"><ArticleTitle>第${i + 1}条</ArticleTitle><Paragraph Num="1"><ParagraphSentence><Sentence>${'本文。'.repeat(30)}</Sentence></ParagraphSentence></Paragraph></Article>`,
+    ).join('');
+    stubLawBody(`<MainProvision>${articles}</MainProvision>`, true);
+    const request = { ...query, view, limit: 1000, part: '本則' };
+    const notice = `Requested limit 1000 reduced to 150. Could not verify upcoming revisions for ${lawId}. Retry with jplaw_list_revisions using this law ID.`;
+    expectJsonResult(
+      await runToolContract(law, request),
+      {
+        count: 150,
+        total_count: 151,
+        next_offset: 150,
+        selection: { limit: 150 },
+      },
+      notice,
+    );
+    expectJsonResult(
+      await runToolContract(law, { ...request, offset: 150 }),
+      {
+        count: 1,
+        total_count: 151,
+        next_offset: null,
+        selection: { limit: 150 },
+      },
+      notice,
+    );
+  },
+);
+
+it.each([0, 5])(
+  'explains an empty outline without recommending a restart at %i',
+  async (offset) => {
+    const selected = { ...query, part: article, view: 'outline', offset } as const;
+    for (const outline of ['headings', 'full'] as const) {
+      const result = await runToolContract(law, { ...selected, outline });
+      expectJsonResult(result, {
+        total_count: 0,
+        outline: [],
+        guidance: expect.stringContaining('text'),
+      });
+      const { guidance } = law.output.parse(result.structuredContent);
+      expect(guidance?.includes('full')).toBe(outline === 'headings');
+      expect(guidance).not.toContain('offset');
+    }
+  },
+);
+
+it('keeps an empty resolved text selection free of outline and restart hints', async () => {
+  stubLawBody('<MainProvision/>');
+  const result = await runToolContract(law, { ...query, part: '本則', offset: 5 });
+  expectJsonResult(result, { found: true, view: 'text', units: [], total_count: 0 });
+  expect(result.structuredContent).not.toHaveProperty('guidance');
 });
 
 it('keeps headings in document order and applies the filter before paging', async () => {
@@ -298,6 +359,45 @@ it('reads the whole law for explicit text without a part and only applies outlin
   );
 });
 
+it.each(['text', 'outline'] as const)(
+  'reports the published number and both warnings in %s',
+  async (view) => {
+    const amending_law_num = '令和四年六月一七日法律第六八号';
+    stubLawBody(body.replace('令和八年法律第一号', amending_law_num), true);
+    const part = '令和4年1月1日法律第68号';
+    const result = await runToolContract(law, { ...query, part, view });
+    expectJsonResult(
+      result,
+      {
+        found: true,
+        selection: { part, selector: `${root}/SupplProvision[2]`, amending_law_num },
+        view,
+        count: 1,
+      },
+      `The supplied promulgation date is 2022-01-01. The selected supplement lists 2022-06-17. Could not verify upcoming revisions for ${lawId}. Retry with jplaw_list_revisions using this law ID.`,
+    );
+    expect(result.structuredContent).not.toHaveProperty('upcoming_revisions');
+  },
+);
+
+it('carries the amendment number through descendants only within the selected supplement', async () => {
+  const selector = `${root}/SupplProvision[2]`;
+  for (const part of [
+    selector,
+    `${selector}/Paragraph[1]/ParagraphSentence[1]/Sentence[1]`,
+    '令和8年5月1日法律第1号',
+  ]) {
+    expectJsonResult(await runToolContract(law, { ...query, part }), {
+      selection: { amending_law_num: '令和八年法律第一号', include_amendment_suppl: true },
+    });
+  }
+  for (const part of ['全部', '附則', main, `${root}/SupplProvision[1]/Paragraph[1]`]) {
+    const result = await runToolContract(law, { ...query, part });
+    expectJsonResult(result, { found: true });
+    expect(result.structuredContent).not.toHaveProperty('selection.amending_law_num');
+  }
+});
+
 it('selects amendment 附則 by amending law number across dated, undated, Arabic, Gregorian, double-era, Jinjiin, and verbatim forms', async () => {
   stubLawBody(`
 <MainProvision><Article Num="1"><ArticleTitle>第一条</ArticleTitle><Paragraph Num="1"><ParagraphSentence><Sentence>本則。</Sentence></ParagraphSentence></Paragraph></Article></MainProvision>
@@ -319,12 +419,18 @@ it('selects amendment 附則 by amending law number across dated, undated, Arabi
     '令和八年法律第四十五号',
     '令和八年六月二四日法律第四五号',
     '令和8年法律第45号',
+    '2026年6月24日法律第45号',
     '2026年法律第45号',
   ]) {
     expectJsonResult(await runToolContract(law, { ...query, part }), {
       found: true,
       view: 'text',
-      selection: { part, selector: targetSelector, include_amendment_suppl: true },
+      selection: {
+        part,
+        selector: targetSelector,
+        include_amendment_suppl: true,
+        amending_law_num: '令和八年六月二四日法律第四五号',
+      },
       units: [
         { selector: targetSelector, markdown: expect.stringContaining('令和八年改正経過措置。') },
       ],
@@ -376,6 +482,24 @@ it('selects amendment 附則 by amending law number across dated, undated, Arabi
     });
   }
 
+  // The leading date is independent of the instrument year, even for Jinjiin rules.
+  for (const [instrument, amending_law_num] of [
+    ['平成13年厚生労働省令第2号', '平成一二年八月一四日　平成一三年厚生労働省令第二号'],
+    ['平成13年人事院規則1-1-2', '平成一二年八月一四日　平成一三年人事院規則一―一―二'],
+  ] as const) {
+    expectJsonResult(
+      await runToolContract(law, { ...query, part: `平成12年8月15日 ${instrument}` }),
+      { found: true, selection: { amending_law_num } },
+      'The supplied promulgation date is 2000-08-15. The selected supplement lists 2000-08-14.',
+    );
+    for (const date of ['平成12年8月14日', '平成12年2月30日']) {
+      expectJsonResult(await runToolContract(law, { ...query, part: `${date}${instrument}` }), {
+        found: true,
+        selection: { amending_law_num },
+      });
+    }
+  }
+
   // Transition year distinguishes eras while Gregorian returns both candidates
   expectJsonResult(await runToolContract(law, { ...query, part: '平成31年法律第1号' }), {
     found: true,
@@ -391,6 +515,10 @@ it('selects amendment 附則 by amending law number across dated, undated, Arabi
   });
 
   // Duplicate matches return candidate_selectors
+  expectJsonResult(await runToolContract(law, { ...query, part: '令和7年3月31日法律第10号' }), {
+    found: false,
+    candidate_selectors: [`${root}/SupplProvision[8]`, `${root}/SupplProvision[9]`],
+  });
   expectJsonResult(await runToolContract(law, { ...query, part: '令和七年法律第十号' }), {
     found: false,
     candidate_selectors: [`${root}/SupplProvision[8]`, `${root}/SupplProvision[9]`],
@@ -399,7 +527,11 @@ it('selects amendment 附則 by amending law number across dated, undated, Arabi
   // Unparseable AmendLawNum falls back to normalized exact match
   expectJsonResult(await runToolContract(law, { ...query, part: '特殊改正表記（特例）' }), {
     found: true,
-    selection: { selector: `${root}/SupplProvision[10]`, include_amendment_suppl: true },
+    selection: {
+      selector: `${root}/SupplProvision[10]`,
+      include_amendment_suppl: true,
+      amending_law_num: '特殊改正表記（特例）',
+    },
   });
 
   // Valid absent law number returns found: false (not invalid_part)

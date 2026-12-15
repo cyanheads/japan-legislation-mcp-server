@@ -118,7 +118,7 @@ export const getProvision = tool('jplaw_get_provision', {
       .array(upcomingRevisionSchema)
       .optional()
       .describe(
-        'Law-level not-yet-enforced revisions ordered after the served revision, earliest first. Presence does not imply any specific provision changes; placeholder dates are not fixed schedules. Omitted when none exist or revision history is unavailable.',
+        'Law-level not-yet-enforced revisions after the served revision, earliest first. These may leave individual provisions unchanged. Placeholder dates are not fixed schedules. Omitted when none exist or the check failed. See notice for a failed check.',
       ),
     asof: z.string().optional().describe('Requested as-of date.'),
     provisions: z
@@ -137,7 +137,10 @@ export const getProvision = tool('jplaw_get_provision', {
     attribution: z.string().describe('Source attribution and transformation notice.'),
   }),
   enrichment: {
-    notice: z.string().optional().describe('How to continue a batch with deferred addresses.'),
+    notice: z
+      .string()
+      .optional()
+      .describe('How to continue a deferred batch or retry an unavailable revision history check.'),
   },
   errors: [
     {
@@ -236,18 +239,21 @@ export const getProvision = tool('jplaw_get_provision', {
         figures,
       };
     });
-    const upcoming = await upcomingRevisions(law.law_id, revision.law_revision_id, ctx.signal);
+    const { upcoming, notice } = await upcomingRevisions(
+      law.law_id,
+      revision.law_revision_id,
+      ctx.signal,
+    );
     const deferred = input.provisions.slice(batchSize);
-    if (deferred.length) {
-      ctx.enrich.notice(
-        `Processed ${provisions.length} of ${input.provisions.length} provisions. Call again with deferred and the returned law_revision_id.`,
-      );
-    }
+    const continuation = deferred.length
+      ? `Processed ${provisions.length} of ${input.provisions.length} provisions. Call again with deferred and the returned law_revision_id.`
+      : undefined;
+    if (continuation || notice) ctx.enrich.notice([continuation, notice].filter(Boolean).join(' '));
     return {
       found: true,
       law,
       revision,
-      ...(upcoming ? { upcoming_revisions: upcoming } : {}),
+      ...(upcoming?.length ? { upcoming_revisions: upcoming } : {}),
       asof,
       provisions,
       ...(deferred.length && { deferred }),

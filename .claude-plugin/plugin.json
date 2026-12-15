@@ -12,12 +12,21 @@
   "repository": "https://github.com/cyanheads/japan-legislation-mcp-server",
   "license": "Apache-2.0",
   "keywords": ["mcp", "mcp-server", "model-context-protocol", "ai-agents", "ai-tools", "typescript", "bun", "stdio", "streamable-http", "cyanheads", "japan", "japanese-law", "legislation", "e-gov", "statutes", "legislative-amendments"],
+  "userConfig": {
+    "JPLAW_CLAMP_LIMITS": {
+      "type": "boolean",
+      "title": "Reduce oversized page limits",
+      "description": "Serve oversized requests at the tool’s maximum with a notice. Disable to reject them.",
+      "default": true
+    }
+  },
   "mcpServers": {
     "japan-legislation-mcp-server": {
       "command": "npx",
       "args": ["-y", "@cyanheads/japan-legislation-mcp-server"],
       "env": {
-        "MCP_TRANSPORT_TYPE": "stdio"
+        "MCP_TRANSPORT_TYPE": "stdio",
+        "JPLAW_CLAMP_LIMITS": "${user_config.JPLAW_CLAMP_LIMITS}"
       }
     }
   }

@@ -23,6 +23,7 @@ const pinned = revisionId(actId);
 const older = revisionId(actId, '20170530');
 const notFound = '123AC0000000001';
 const current = wireLaw(actId, 'Act', '個人情報保護法');
+const historyNotice = `Could not verify upcoming revisions for ${actId}. Retry with jplaw_list_revisions using this law ID.`;
 const main = 'LawBody[1]/MainProvision[1]/Chapter[1]/Section[1]';
 
 function paragraph(number: number, content: string) {
@@ -143,6 +144,20 @@ it('pages unique operative paragraphs and reopens the returned structured addres
   ]);
 });
 
+it('does not warn about a deliberately pinned PreviousEnforced revision', async () => {
+  const previous = revisionId(actId, '20240401');
+  const data = wireText(body, previous);
+  data.revision_info.current_revision_status = 'PreviousEnforced';
+  stubFetch(() => Response.json(data));
+  expectJsonResult(
+    await runToolContract(searchText, { law_revision_id: previous, keyword: term }),
+    {
+      notices: [],
+      scoped: { revision: { current_revision_status: 'PreviousEnforced' } },
+    },
+  );
+});
+
 it('uses the dated revision and keeps version metadata on zero matches', async () => {
   const fetchMock = stubFetch((url) => {
     expect(url.pathname).toBe(`/api/2/law_data/${actId}`);
@@ -178,8 +193,10 @@ it('keeps rejected version searches distinct from resolved empty pages', async (
     expect(url.pathname).toBe(`/api/2/law_data/${notFound}`);
     return Response.json({ code: '404004', message: '法令なし' }, { status: 404 });
   });
-  const result = await runToolContract(searchText, { law: notFound, keyword: term });
+  const result = await runToolContract(searchText, { law: notFound, keyword: term, limit: 1001 });
   expectJsonResult(result, {
+    limit: 1000,
+    notices: ['Requested limit 1001 reduced to 1000.'],
     groups: [],
     count: 0,
     next_offset: null,
@@ -235,6 +252,7 @@ it('caps scoped pages, retains an exact total, and leaves offsets past the end e
   );
   const result = await runToolContract(searchText, { law: actId, keyword: '参加', limit: 1001 });
   expectJsonResult(result, {
+    notices: ['Requested limit 1001 reduced to 1000.'],
     limit: 1000,
     count: 1000,
     next_offset: 1000,
@@ -349,10 +367,16 @@ it('pages standalone paragraphs, captions, and inline list and table matches in 
       law_revision_id: scope.revision.law_revision_id,
       part: scope.matches[0].selector,
     });
-    expectJsonResult(reopened, {
-      found: true,
-      units: [{ selector: scope.matches[0].selector, markdown: expect.stringContaining('給付額') }],
-    });
+    expectJsonResult(
+      reopened,
+      {
+        found: true,
+        units: [
+          { selector: scope.matches[0].selector, markdown: expect.stringContaining('給付額') },
+        ],
+      },
+      historyNotice,
+    );
   }
   for (const [keyword, total_count] of [
     ['算定 条件', 1],
@@ -428,10 +452,14 @@ it('indexes paragraph captions with their own body and replays both paragraph ki
   });
   expect(second.structuredContent).not.toHaveProperty('scoped.matches.0.address');
   for (const part of [mainSelector, supplementSelector]) {
-    expectJsonResult(await runToolContract(getLaw, { law_revision_id: fresh, part }), {
-      found: true,
-      units: [{ selector: part, markdown: expect.stringContaining('（𠮷野の特例）') }],
-    });
+    expectJsonResult(
+      await runToolContract(getLaw, { law_revision_id: fresh, part }),
+      {
+        found: true,
+        units: [{ selector: part, markdown: expect.stringContaining('（𠮷野の特例）') }],
+      },
+      historyNotice,
+    );
   }
 });
 

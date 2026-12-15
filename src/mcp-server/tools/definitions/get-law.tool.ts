@@ -12,6 +12,9 @@ import {
 import { canonicalSelector, outlineEntrySchema } from '@/services/law/law-index.js';
 import { document, upcomingRevisions, versionFields } from '@/services/law/law-service.js';
 import { downloadFormats, figureSchema } from '@/services/law/law-xml.js';
+import { pageLimit } from '@/services/page-limit.js';
+
+const entriesPerPage = pageLimit(150, 'complete outline entries or text units');
 
 /** Browse the available parts of one revision and read text in document order. */
 export const getLaw = tool('jplaw_get_law', {
@@ -26,7 +29,7 @@ export const getLaw = tool('jplaw_get_law', {
       .trim()
       .optional()
       .describe(
-        'Japanese part label (such as 本則, 制定文, 目次, or 別表第1), structure path, amending law number (such as 令和八年法律第四十五号), or canonical selector from this revision. Use 全部 for the whole law.',
+        'Japanese part label (such as 本則, 制定文, 目次, or 別表第1), structure path, amending law number (such as 令和八年法律第四十五号), or canonical selector from this revision. Use 全部 for the whole law. A promulgation date does not disambiguate supplements. Check notice for conflicting dates.',
       ),
     view: z
       .enum(['outline', 'text'])
@@ -51,11 +54,7 @@ export const getLaw = tool('jplaw_get_law', {
       .nonnegative()
       .default(0)
       .describe('Number of outline entries or text units to skip.'),
-    limit: z
-      .int()
-      .positive()
-      .default(25)
-      .describe('Maximum complete outline entries or text units per page.'),
+    limit: entriesPerPage.input,
   }),
   output: z.object({
     found: z.boolean().describe('Whether the law revision and requested part were resolved.'),
@@ -67,13 +66,19 @@ export const getLaw = tool('jplaw_get_law', {
       .array(upcomingRevisionSchema)
       .optional()
       .describe(
-        'Law-level not-yet-enforced revisions ordered after the served revision, earliest first. Presence does not imply any specific provision changes; placeholder dates are not fixed schedules. Omitted when none exist or revision history is unavailable.',
+        'Law-level not-yet-enforced revisions after the served revision, earliest first. These may leave individual provisions unchanged. Placeholder dates are not fixed schedules. Omitted when none exist or the check failed. See notice for a failed check.',
       ),
     selection: z
       .object({
         asof: z.string().optional().describe('Requested as-of date.'),
         part: z.string().optional().describe('Submitted part selector.'),
         selector: z.string().optional().describe('Canonical XML selector for the resolved part.'),
+        amending_law_num: z
+          .string()
+          .optional()
+          .describe(
+            'Published law number of the selected amendment supplement or the one containing this part.',
+          ),
         outline: z
           .enum(['full', 'headings'])
           .optional()
@@ -82,7 +87,7 @@ export const getLaw = tool('jplaw_get_law', {
           .boolean()
           .describe('Whether the view includes amendment supplements.'),
         offset: z.int().nonnegative().describe('Requested number of entries to skip.'),
-        limit: z.int().positive().describe('Requested maximum entries per page.'),
+        limit: z.int().positive().describe('Effective maximum entries per page.'),
       })
       .optional()
       .describe('Selection and paging inputs used for the view.'),
@@ -137,9 +142,17 @@ export const getLaw = tool('jplaw_get_law', {
     guidance: z
       .string()
       .optional()
-      .describe('How to recover from a miss or an offset beyond the end.'),
+      .describe('How to recover from a miss, an empty outline or an offset beyond the end.'),
     attribution: z.string().describe('Source attribution and transformation notice.'),
   }),
+  enrichment: {
+    notice: z
+      .string()
+      .optional()
+      .describe(
+        'A reduced limit, conflicting promulgation dates or how to retry an unavailable revision history check.',
+      ),
+  },
   errors: [
     {
       reason: 'invalid_part',
@@ -179,13 +192,17 @@ export const getLaw = tool('jplaw_get_law', {
     },
   ],
   async handler(input, ctx) {
-    const { offset, limit, include_amendment_suppl } = input;
+    const { offset, include_amendment_suppl } = input;
     const part = input.part || undefined;
     const view = input.view ?? (part ? 'text' : 'outline');
     if (part?.startsWith('LawBody') && !canonicalSelector.test(part))
       throw ctx.fail('invalid_part');
     const result = await document(input, ctx.signal);
-    if (!result.found) return { ...result, truncated: false };
+    const { limit, notice: limitNotice } = entriesPerPage.apply(input.limit, ctx);
+    if (!result.found) {
+      if (limitNotice) ctx.enrich.notice(limitNotice);
+      return { ...result, truncated: false };
+    }
     const { law, revision, asof, index, downloads, attachments, attribution } = result;
     const base = { law, revision, downloads, attachments, attribution };
     const selection = {
@@ -201,13 +218,14 @@ export const getLaw = tool('jplaw_get_law', {
       total_count: total,
       truncated: offset + count < total,
       next_offset: offset + count < total ? offset + count : null,
-      ...(offset >= total && offset > 0
+      ...(total > 0 && offset >= total
         ? { guidance: 'Restart at offset zero to read the available entries.' }
         : {}),
     });
     const match = part || view === 'text' ? index.select(part ?? '全部') : undefined;
     if (match?.kind === 'invalid') throw ctx.fail('invalid_part');
     if (match?.kind === 'miss') {
+      if (limitNotice) ctx.enrich.notice(limitNotice);
       return {
         found: false,
         ...base,
@@ -219,8 +237,25 @@ export const getLaw = tool('jplaw_get_law', {
       };
     }
     const selector = match?.node.entry.selector;
-    const upcoming = await upcomingRevisions(law.law_id, revision.law_revision_id, ctx.signal);
-    const resolvedBase = upcoming ? { ...base, upcoming_revisions: upcoming } : base;
+    const { upcoming, notice } = await upcomingRevisions(
+      law.law_id,
+      revision.law_revision_id,
+      ctx.signal,
+    );
+    const notices = [limitNotice, match?.dateNotice, notice].filter(Boolean);
+    if (notices.length) ctx.enrich.notice(notices.join(' '));
+    const resolvedBase = {
+      ...base,
+      ...(upcoming?.length ? { upcoming_revisions: upcoming } : {}),
+      selection: {
+        ...selection,
+        ...(selector && { selector }),
+        ...(match?.amendingLawNum && {
+          amending_law_num: match.amendingLawNum,
+          include_amendment_suppl: true,
+        }),
+      },
+    };
     if (!match || view === 'outline') {
       const entries = index
         .outline()
@@ -234,21 +269,21 @@ export const getLaw = tool('jplaw_get_law', {
       return {
         found: true,
         ...resolvedBase,
-        selection: selector ? { ...selection, selector } : selection,
         view: 'outline' as const,
         outline,
         ...page(outline.length, entries.length),
+        ...(!entries.length && {
+          guidance:
+            input.outline === 'headings'
+              ? 'No headings in this selection. Try outline full or view text.'
+              : 'No outline entries in this selection. Try view text.',
+        }),
       };
     }
     const { units, total } = index.textUnits(match.node, include_amendment_suppl, offset, limit);
     return {
       found: true,
       ...resolvedBase,
-      selection: {
-        ...selection,
-        selector,
-        include_amendment_suppl: include_amendment_suppl || index.isAmendmentSupplement(match.node),
-      },
       view: 'text' as const,
       units,
       ...page(units.length, total),

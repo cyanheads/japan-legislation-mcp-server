@@ -126,14 +126,12 @@ async function page(query: KeywordQuery, offset: number, limit: number, signal: 
 }
 
 /** e-Gov's largest keyword page, in sentences. */
-const maxPageSize = 1000;
+export const maxPageSize = 1000;
 
 /**
- * Fill `limit` hits from upstream snippet offsets, applying the optional section filter and the
- * compound law-type check locally. When either can drop sentences, every request asks for a full
- * page so sparse matches cost few round trips; a page that holds more matches than needed ends at
- * the first unconsumed sentence, whose offset is the page offset plus its flattened index.
- * A timed-out page is retried from its starting offset by the caller.
+ * e-Gov groups sentences by law after slicing. Recreate the same upstream pages within each
+ * window before resuming at a grouped position. Only locally filtered pages can stop mid-slice.
+ * The subordinate-law scan consumes the entire stream and never resumes inside a page.
  */
 export async function scan(
   query: KeywordQuery,
@@ -144,10 +142,11 @@ export async function scan(
 ) {
   type Hit = Awaited<ReturnType<typeof page>>['hits'][number];
   const hits: Hit[] = [];
-  let next: number | null = offset;
   let total: number | undefined;
-  const filtersLocally =
-    Boolean(sections?.length) || Boolean(query.law_types?.some((type) => type.includes(',')));
+  const replay =
+    limit <= maxPageSize &&
+    (Boolean(sections?.length) || Boolean(query.law_types?.some((type) => type.includes(','))));
+  let next: number | null = replay ? offset - (offset % maxPageSize) : offset;
   const timer = AbortSignal.timeout(44_000);
   const deadline = AbortSignal.any([signal, timer]);
   while (next !== null && hits.length < limit) {
@@ -157,11 +156,14 @@ export async function scan(
     }
     try {
       const pageOffset: number = next;
-      const size = filtersLocally ? maxPageSize : Math.min(maxPageSize, limit - hits.length);
+      const size = replay
+        ? maxPageSize - (pageOffset % maxPageSize)
+        : Math.min(maxPageSize, limit - hits.length);
       const result = await page(query, pageOffset, size, deadline);
       total ??= result.total;
       next = result.next;
       for (const [index, hit] of result.hits.entries()) {
+        if (pageOffset + index < offset) continue;
         if (hits.length === limit) {
           next = pageOffset + index;
           break;
@@ -183,5 +185,7 @@ export async function scan(
       throw error;
     }
   }
+  // A timeout during replay must never send the caller back over consumed sentences.
+  if (next !== null && next < offset) next = offset;
   return { hits, next, total, incomplete: next !== null && hits.length < limit };
 }

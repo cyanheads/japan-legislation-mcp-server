@@ -21,7 +21,8 @@
       "env": {
         "MCP_TRANSPORT_TYPE": "stdio",
         "MCP_AUTH_MODE": "none",
-        "NODE_ENV": "production"
+        "NODE_ENV": "production",
+        "JPLAW_CLAMP_LIMITS": "${user_config.JPLAW_CLAMP_LIMITS}"
       }
     }
   },
@@ -30,5 +31,12 @@
   },
   "tools_generated": true,
   "prompts_generated": false,
-  "user_config": {}
+  "user_config": {
+    "JPLAW_CLAMP_LIMITS": {
+      "type": "boolean",
+      "title": "Reduce oversized page limits",
+      "description": "Serve oversized requests at the tool’s maximum with a notice. Disable to reject them.",
+      "default": true
+    }
+  }
 }

@@ -4,9 +4,14 @@
  */
 import { tool, z } from '@cyanheads/mcp-ts-core';
 import { JsonRpcErrorCode, timeout } from '@cyanheads/mcp-ts-core/errors';
-import { paginate } from '@/services/catalog/catalog-filters.js';
+import {
+  catalogStatusFilter,
+  hasPreviousRevision,
+  paginate,
+  staleRevisionNotice,
+} from '@/services/catalog/catalog-filters.js';
 import { resolve, snapshot } from '@/services/catalog/catalog-service.js';
-import { attribution, lawIdentitySchema, revisionRefSchema } from '@/services/egov/types.js';
+import { attribution, catalogRevisionSchema, lawIdentitySchema } from '@/services/egov/types.js';
 import { previewSchema, scan } from '@/services/keyword/keyword-service.js';
 
 const eligible = ['CabinetOrder', 'MinisterialOrdinance', 'Rule'];
@@ -20,7 +25,7 @@ const statementSchema = z
 const matchSchema = z
   .object({
     law: lawIdentitySchema.describe('The potentially subordinate instrument.'),
-    revision: revisionRefSchema.describe('Its listed revision.'),
+    revision: catalogRevisionSchema.describe('Its listed revision.'),
     signals: z
       .array(z.enum(['title_extension', 'enactment_statement']).describe('Evidence type.'))
       .describe('Signals supporting a possible relationship.'),
@@ -41,7 +46,9 @@ const input = z.object({
   status: z
     .enum(['in_force', 'all'])
     .default('in_force')
-    .describe('Include only active instruments, or also inactive instruments.'),
+    .describe(
+      'in_force requires repeal status None and excludes enforcement dates after today in Japan. Uses the reported date first, then the provisional date. Undated instruments with None qualify. Use all to include pending, inactive and unknown statuses.',
+    ),
   offset: z
     .int()
     .nonnegative()
@@ -112,10 +119,6 @@ export const findSubordinateLaws = tool('jplaw_find_subordinate_laws', {
       if (!parent)
         return { ...missing, guidance: 'Use jplaw_lookup_citation to resolve the parent Act.' };
       if (!parent.law_types.includes('Act')) throw ctx.fail('not_an_act');
-      ctx.enrich({
-        notice:
-          'A title extension or an enactment-statement citation is evidence of a possible relationship. e-Gov provides no official parent link.',
-      });
       const queryTitles = new Set(
         [parent.law_title, ...(parent.abbreviations ?? [])].flatMap((name) =>
           suffixes.map((suffix) => name + suffix),
@@ -143,11 +146,9 @@ export const findSubordinateLaws = tool('jplaw_find_subordinate_laws', {
         statements.set(id, current);
       }
       const matches: z.infer<typeof matchSchema>[] = [];
+      const matchesStatus = catalogStatusFilter(query.status);
       for (const { law, revision } of catalog.rows) {
-        if (
-          !law.law_types.some((type) => eligible.includes(type)) ||
-          (query.status === 'in_force' && law.repeal_status !== 'None')
-        )
+        if (!law.law_types.some((type) => eligible.includes(type)) || !matchesStatus(law, revision))
           continue;
         const matched_titles = [law.law_title, ...(law.abbreviations ?? [])].filter((name) =>
           queryTitles.has(name),
@@ -161,6 +162,13 @@ export const findSubordinateLaws = tool('jplaw_find_subordinate_laws', {
       }
       matches.sort((a, b) => a.law.law_id.localeCompare(b.law.law_id, 'en'));
       const { items: instruments, page } = paginate(matches, query.offset, query.limit);
+      const evidence =
+        'A title extension or an enactment-statement citation is evidence of a possible relationship. e-Gov provides no official parent link.';
+      ctx.enrich({
+        notice: instruments.some(hasPreviousRevision)
+          ? `${evidence} ${staleRevisionNotice}`
+          : evidence,
+      });
       let guidance: string | undefined;
       if (!matches.length)
         guidance =

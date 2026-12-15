@@ -7,12 +7,17 @@ import { tool, z } from '@cyanheads/mcp-ts-core';
 import { JsonRpcErrorCode } from '@cyanheads/mcp-ts-core/errors';
 
 import {
+  amendmentIdFilter,
+  catalogStatusFilter,
   dateInRange,
   echoedDate,
+  hasPreviousRevision,
+  noAmendmentError,
   optionalDate,
   pageSchema,
   paginate,
   renderAppliedFilters,
+  staleRevisionNotice,
 } from '@/services/catalog/catalog-filters.js';
 import {
   amendmentSnapshot,
@@ -27,7 +32,10 @@ import {
   eras,
   lawTypeSchema,
 } from '@/services/egov/reference.js';
-import { attribution } from '@/services/egov/types.js';
+import { attribution, noAmendmentId } from '@/services/egov/types.js';
+import { pageLimit } from '@/services/page-limit.js';
+
+const results = pageLimit(1000, 'laws');
 
 const filters = z.object({
   title: z
@@ -60,30 +68,20 @@ const filters = z.object({
     'Latest promulgation date of the selected revision’s amendment, inclusive.',
   ),
   amendment_enforcement_from: optionalDate.describe(
-    'Earliest reported amendment enforcement date, inclusive. A date not yet fixed matches at e-Gov’s placeholder and is marked enforcement_date_placeholder. Set asof on or after a future enforcement date to include revisions not yet in force.',
+    'Earliest reported amendment enforcement date, inclusive. Unfixed dates match at e-Gov’s provisional date (enforcement_date_placeholder). Set asof on or after the expected date for pending amendments. Use status all to include new laws awaiting enforcement.',
   ),
   amendment_enforcement_to: optionalDate.describe(
-    'Latest reported amendment enforcement date, inclusive. A date not yet fixed matches at e-Gov’s placeholder and is marked enforcement_date_placeholder. Set asof on or after a future enforcement date to include revisions not yet in force.',
+    'Latest reported amendment enforcement date, inclusive. Unfixed dates match at e-Gov’s provisional date (enforcement_date_placeholder). Set asof on or after the expected date for pending amendments. Use status all to include new laws awaiting enforcement.',
   ),
-  amendment_law_id: z
-    .preprocess(
-      (value) => (typeof value === 'string' ? value.trim() || undefined : value),
-      z
-        .string()
-        .regex(
-          /^[A-Za-z0-9]{15}$/u,
-          'Use a 15-character amending law ID with ASCII letters or digits.',
-        )
-        .toUpperCase()
-        .optional(),
-    )
-    .describe(
-      'Exact 15-character e-Gov law ID of an amending Act. Select affected laws and their matched revisions. Use status all for every repeal status, and set asof on or after an expected enforcement date to include revisions not yet in force.',
-    ),
+  amendment_law_id: amendmentIdFilter.describe(
+    'Exact 15-character e-Gov law ID of an amending Act, excluding the all-zero placeholder. Select affected laws and their matched revisions. Use status all for every repeal status and new laws awaiting enforcement. The default view may omit pending amendments. Set asof on or after the expected enforcement date.',
+  ),
   status: z
     .enum(['in_force', 'all', 'Repeal', 'Expire', 'Suspend', 'LossOfEffectiveness'])
     .default('in_force')
-    .describe('Repeal status. in_force selects e-Gov status None in the selected view.'),
+    .describe(
+      'in_force requires repeal status None and excludes enforcement dates after asof or today in Japan. Uses the reported date first, then the provisional date. Undated laws with None qualify. Use all to include pending, inactive and unknown statuses.',
+    ),
   asof: optionalDate.describe(
     'ISO date for the historical or future metadata view, from 2017-04-01. Omit for the default view.',
   ),
@@ -122,12 +120,7 @@ export const searchLaws = tool('jplaw_search_laws', {
       .nonnegative()
       .default(0)
       .describe('Zero-based offset or next_offset from the previous call.'),
-    limit: z
-      .int()
-      .positive()
-      .default(25)
-      .meta({ maximum: 500 })
-      .describe('Maximum results per page. Values above 500 are served at 500.'),
+    limit: results.input,
   }),
   output: z.object({
     laws: z
@@ -153,7 +146,7 @@ export const searchLaws = tool('jplaw_search_laws', {
     notice: z
       .string()
       .optional()
-      .describe('Paging, date-view, or empty-result guidance when applicable.'),
+      .describe('Paging, date-view, stale revision or empty-result guidance when applicable.'),
     truncated: z
       .boolean()
       .optional()
@@ -161,6 +154,7 @@ export const searchLaws = tool('jplaw_search_laws', {
   },
   enrichmentTrailer: { applied_filters: { render: renderAppliedFilters } },
   errors: [
+    noAmendmentError,
     {
       reason: 'invalid_date_range',
       code: JsonRpcErrorCode.ValidationError,
@@ -182,6 +176,7 @@ export const searchLaws = tool('jplaw_search_laws', {
     },
   ],
   async handler({ offset, limit: requestedLimit, ...input }, ctx) {
+    if (input.amendment_law_id === noAmendmentId) throw ctx.fail('no_amending_law');
     if (
       (input.promulgation_from &&
         input.promulgation_to &&
@@ -202,10 +197,11 @@ export const searchLaws = tool('jplaw_search_laws', {
     const title = input.title?.trim() || undefined;
     const foldedTitle = title && foldLawName(title);
     const selectedCategories = input.categories?.map((code) => categories[code]);
-    const limit = Math.min(requestedLimit, 500);
+    const { limit, notice } = results.apply(requestedLimit, ctx);
     const { rows, fetched_at } = input.amendment_law_id
       ? await amendmentSnapshot(input.amendment_law_id, input.asof, ctx.signal)
       : await snapshot(input.asof, ctx.signal);
+    const matchesStatus = catalogStatusFilter(input.status, input.asof);
     const matches = rows.filter(
       ({ law, revision, numberMetadata }) =>
         (!foldedTitle ||
@@ -219,8 +215,7 @@ export const searchLaws = tool('jplaw_search_laws', {
           selectedCategories.some((category) => category === law.category)) &&
         (!input.law_num_era || input.law_num_era === numberMetadata.law_num_era) &&
         (input.law_num_year === undefined || input.law_num_year === numberMetadata.law_num_year) &&
-        (input.status === 'all' ||
-          law.repeal_status === (input.status === 'in_force' ? 'None' : input.status)) &&
+        matchesStatus(law, revision) &&
         dateInRange(law.promulgation_date, input.promulgation_from, input.promulgation_to) &&
         dateInRange(
           revision.amendment_promulgate_date,
@@ -258,7 +253,7 @@ export const searchLaws = tool('jplaw_search_laws', {
     });
 
     const { items, page } = paginate(matches, offset, limit);
-    const omitsFutureRevisions =
+    const needsDateGuidance =
       !input.asof &&
       Boolean(
         input.amendment_law_id ||
@@ -266,14 +261,14 @@ export const searchLaws = tool('jplaw_search_laws', {
           input.amendment_enforcement_to,
       );
     const futureRevisionsNotice =
-      'Without asof, e-Gov omits revisions not yet in force; set asof on or after an expected enforcement date to include them.';
-    const notices = [];
-    if (requestedLimit !== limit) notices.push('The requested limit was reduced to 500.');
-    if (offset && offset >= matches.length) {
-      notices.push('This offset is past the results. Retry with offset 0.');
-      if (omitsFutureRevisions) notices.push(futureRevisionsNotice);
-    } else if (!matches.length) {
-      if (omitsFutureRevisions) {
+      'The default view may omit pending amendments but can list new laws awaiting enforcement. Set asof on or after the expected enforcement date to look for a pending amendment.';
+    const notices = notice ? [notice] : [];
+    if (matches.length) {
+      if (offset >= matches.length)
+        notices.push('This offset is past the results. Retry with offset 0.');
+      if (needsDateGuidance) notices.push(futureRevisionsNotice);
+    } else {
+      if (needsDateGuidance) {
         notices.push(
           input.status === 'all'
             ? futureRevisionsNotice
@@ -287,9 +282,9 @@ export const searchLaws = tool('jplaw_search_laws', {
       } else if (title) {
         notices.push('Try jplaw_search_text for words in the body.');
       }
-    } else if (omitsFutureRevisions) {
-      notices.push(futureRevisionsNotice);
     }
+    if (!input.asof && !input.amendment_law_id && items.some(hasPreviousRevision))
+      notices.push(staleRevisionNotice);
     const appliedFilters = { ...input, title };
     if (appliedFilters.amendment_law_id === undefined) delete appliedFilters.amendment_law_id;
     ctx.enrich({ applied_filters: appliedFilters });

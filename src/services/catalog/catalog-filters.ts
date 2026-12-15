@@ -4,7 +4,54 @@
  */
 
 import { z } from '@cyanheads/mcp-ts-core';
+import { JsonRpcErrorCode } from '@cyanheads/mcp-ts-core/errors';
 import { markdown } from '@cyanheads/mcp-ts-core/utils';
+import type { catalogRevisionSchema, LawIdentity } from '@/services/egov/types.js';
+
+type Revision = z.infer<typeof catalogRevisionSchema>;
+const japanDate = new Intl.DateTimeFormat('sv-SE', { timeZone: 'Asia/Tokyo' });
+
+/** Resolve the inclusive cutoff once per call, even when the catalog is cached across midnight. */
+export function catalogStatusFilter(
+  status: 'all' | 'in_force' | NonNullable<LawIdentity['repeal_status']>,
+  asof?: string,
+) {
+  const cutoff = asof ?? japanDate.format(new Date());
+  return (law: LawIdentity, revision: Revision) => {
+    if (status === 'all') return true;
+    if (status !== 'in_force') return law.repeal_status === status;
+    const date =
+      revision.amendment_enforcement_date ?? revision.amendment_scheduled_enforcement_date;
+    return law.repeal_status === 'None' && (!date || date <= cutoff);
+  };
+}
+
+/** A default page can contain a superseded revision even when the current pointer is valid. */
+export function hasPreviousRevision({ revision }: { revision: Revision }) {
+  return revision.current_revision_status === 'PreviousEnforced';
+}
+
+/** Guidance for default pages only, where the caller did not select a historical revision. */
+export const staleRevisionNotice =
+  'A PreviousEnforced revision on this page may be stale. Check jplaw_list_revisions with its law ID.';
+
+/** Check ASCII before case folding so a Unicode expansion cannot become a valid ID. */
+export const amendmentIdFilter = z.preprocess(
+  (value) => (typeof value === 'string' ? value.trim() || undefined : value),
+  z
+    .string()
+    .regex(/^[A-Za-z0-9]{15}$/u, 'Use a 15-character amending law ID with ASCII letters or digits.')
+    .toUpperCase()
+    .optional(),
+);
+
+/** The zero revision suffix is syntactically valid but identifies no amending law. */
+export const noAmendmentError = {
+  reason: 'no_amending_law',
+  code: JsonRpcErrorCode.ValidationError,
+  when: 'amendment_law_id is the all-zero placeholder for no amending law.',
+  recovery: 'Use a nonzero amendment_law_id from jplaw_list_revisions or omit the filter.',
+} as const;
 
 /** Optional date allowing an unset form control. */
 export const optionalDate = z.preprocess(

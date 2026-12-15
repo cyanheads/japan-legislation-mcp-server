@@ -13,6 +13,7 @@ import {
   expectError,
   expectJsonResult,
   responseText,
+  revisionId,
   stubFetch,
   wireLaw,
 } from './fixtures.js';
@@ -72,6 +73,31 @@ it('keeps the cross-law result shape when a date is supplied without a law selec
   expect(fetchMock).toHaveBeenCalledTimes(1);
 });
 
+it('warns only for returned PreviousEnforced previews in a default cross-law search', async () => {
+  const law = wireLaw(actId, 'Act', '対象法');
+  law.revision_info.current_revision_status = 'PreviousEnforced';
+  stubFetch(() =>
+    Response.json({
+      total_count: 1,
+      next_offset: null,
+      items: [{ ...law, sentences: [{ position: 'caption', text: '保険' }] }],
+    }),
+  );
+  for (const query of [{ asof: '2020-01-01' }, { sections: ['mainprovision' as const] }]) {
+    const page = await runToolContract(searchText, { keyword: '保険', ...query });
+    expectJsonResult(page, { count: query.asof ? 1 : 0 });
+    expect(responseText(page)).not.toContain('jplaw_list_revisions');
+  }
+  expectJsonResult(await runToolContract(searchText, { keyword: '保険', limit: 1001 }), {
+    count: 1,
+    notices: [
+      expect.stringContaining('Search previews'),
+      expect.stringContaining('reduced to 1000'),
+      expect.stringMatching(/PreviousEnforced.*jplaw_list_revisions/u),
+    ],
+  });
+});
+
 it('treats e-Gov 404001 as an empty page and only infers total zero at offset zero', async () => {
   const fetchMock = stubFetch(() =>
     Response.json({ code: '404001', message: '検索結果なし' }, { status: 404 }),
@@ -122,14 +148,48 @@ it('accepts a keyword page without a reported upstream total', async () => {
   expect(result.structuredContent).not.toHaveProperty('upstream_total_count');
 });
 
+it('passes through the offset and remaining limit for upstream-only filters', async () => {
+  const requests: [string | null, string | null][] = [];
+  const law = wireLaw(actId, 'Act', '対象法');
+  stubFetch(({ searchParams }) => {
+    const offset = searchParams.get('offset');
+    requests.push([offset, searchParams.get('limit')]);
+    return Response.json({
+      items: [{ ...law, sentences: [{ position: 'caption', text: `保険${offset}` }] }],
+      next_offset: offset === '3' ? 7 : 11,
+    });
+  });
+  const result = await runToolContract(searchText, {
+    keyword: '保険',
+    law_types: ['Act', 'CabinetOrder'],
+    sections: [],
+    offset: 3,
+    limit: 2,
+  });
+  expectJsonResult(result, { count: 2, next_offset: 11 });
+  expect(excerpts(result)).toEqual(['保険3', '保険7']);
+  expect(requests).toEqual([
+    ['3', '2'],
+    ['7', '1'],
+  ]);
+});
+
 it('keeps ordinary filter guidance when a nonzero offset is within the upstream total', async () => {
   const law = wireLaw(actId, 'Act', '対象法');
   stubFetch((url) => {
-    expect(url.searchParams.get('offset')).toBe('1');
+    expect(url.searchParams.get('offset')).toBe('0');
     return Response.json({
       total_count: 2,
       next_offset: null,
-      items: [{ ...law, sentences: [{ position: 'mainprovision', text: '保険' }] }],
+      items: [
+        {
+          ...law,
+          sentences: [
+            { position: 'caption', text: '保険' },
+            { position: 'mainprovision', text: '保険' },
+          ],
+        },
+      ],
     });
   });
   expectJsonResult(
@@ -146,7 +206,7 @@ it('keeps ordinary filter guidance when a nonzero offset is within the upstream 
   );
 });
 
-it('refills filtered short pages using the exact upstream cursor and full pages', async () => {
+it('refills filtered short pages using the exact upstream cursor within the window', async () => {
   const requests: [string | null, string | null][] = [];
   const compound = wireLaw(actId, 'Act,CabinetOrder', '対象法');
   const plain = wireLaw('415CO0000000058', 'CabinetOrder', '対象令');
@@ -206,8 +266,8 @@ it('refills filtered short pages using the exact upstream cursor and full pages'
   });
   expect(requests).toEqual([
     ['0', '1000'],
-    ['7', '1000'],
-    ['11', '1000'],
+    ['7', '993'],
+    ['11', '989'],
   ]);
 });
 
@@ -268,7 +328,163 @@ it('fills a sparse section-filtered page from full upstream pages and resumes at
   });
   expectJsonResult(resumed, { count: 2, next_offset: 2601 });
   expect(excerpts(resumed)).toEqual(['保険2500', '保険2600']);
+  expect(offsets).toEqual([0, 1000, 2000, 2000]);
   expect(fetchMock).toHaveBeenCalledTimes(4);
+});
+
+const main: 'mainprovision'[] = ['mainprovision'];
+
+it.each([
+  { sections: main },
+  { law_types: ['Act,CabinetOrder'] },
+  { law_types: ['Act,ImperialOrder'], sections: main },
+  { law_types: ['Act,MinisterialOrdinance'], sections: main },
+] satisfies Pick<z.input<typeof searchText.input>, 'sections' | 'law_types'>[])(
+  'replays grouped positions including identical sentences with %o',
+  async (filters) => {
+    const other = '415CO0000000058';
+    const type = filters.law_types?.[0] ?? 'Act';
+    const position = 'mainprovision';
+    const corpus = Array.from({ length: 13 }, (_, i) => ({
+      id: i % 2 ? actId : other,
+      text: i === 3 ? '保険1' : `保険${i}`,
+    }));
+    // e-Gov takes the raw slice first, then groups it by law.
+    stubFetch(({ searchParams }) => {
+      const start = Number(searchParams.get('offset'));
+      const rows = corpus.slice(start, start + Number(searchParams.get('limit')));
+      return Response.json({
+        total_count: corpus.length,
+        items: [actId, other].map((id) => ({
+          ...wireLaw(id, type, '対象法'),
+          sentences: rows.filter((row) => row.id === id).map(({ text }) => ({ text, position })),
+        })),
+      });
+    });
+    const expected = [1, 1, 5, 7, 9, 11, 0, 2, 4, 6, 8, 10, 12].map((n) => [
+      revisionId(n % 2 ? actId : other),
+      'mainprovision',
+      `保険${n}`,
+    ]);
+    for (const limit of [1, 2, 10, 25]) {
+      const seen: string[][] = [];
+      let offset: number | null = 0;
+      while (offset !== null) {
+        const result = await runToolContract(searchText, {
+          keyword: '保険',
+          ...filters,
+          limit,
+          offset,
+        });
+        const end = Math.min(offset + limit, 13);
+        expectJsonResult(result, {
+          count: end - offset,
+          next_offset: end < 13 ? end : null,
+          incomplete: false,
+        });
+        const page = searchText.output.parse(result.structuredContent);
+        for (const group of page.groups)
+          for (const snippet of group.snippets)
+            seen.push([group.revision.law_revision_id, snippet.section, snippet.excerpt]);
+        offset = page.next_offset;
+      }
+      expect(seen).toEqual(expected);
+    }
+  },
+);
+
+function shortPage(start: number, next_offset: number | null) {
+  const sentences = [start, start + 1].map((n) => ({
+    position: 'mainprovision',
+    text: `保険${n}`,
+  }));
+  return Response.json({
+    items: [{ ...wireLaw(actId, 'Act', '対象法'), sentences }],
+    next_offset,
+    total_count: 1002,
+  });
+}
+
+it('replays short pages through the window boundary and stops at exhaustion', async () => {
+  const requests: [number, number][] = [];
+  const cursors = new Map([
+    [0, 7],
+    [7, 998],
+    [998, 1000],
+  ]);
+  stubFetch(({ searchParams }) => {
+    const start = Number(searchParams.get('offset'));
+    requests.push([start, Number(searchParams.get('limit'))]);
+    return shortPage(start, cursors.get(start) ?? null);
+  });
+  const query = { keyword: '保険', sections: main };
+  const result = await runToolContract(searchText, { ...query, offset: 999, limit: 2 });
+  expectJsonResult(result, { count: 2, next_offset: 1001 });
+  expect(excerpts(result)).toEqual(['保険999', '保険1000']);
+  expect(requests).toEqual([
+    [0, 1000],
+    [7, 993],
+    [998, 2],
+    [1000, 1000],
+  ]);
+  const last = await runToolContract(searchText, { ...query, offset: 1001 });
+  expectJsonResult(last, { count: 1, next_offset: null });
+  expect(excerpts(last)).toEqual(['保険1001']);
+  expectJsonResult(await runToolContract(searchText, { ...query, offset: 1002 }), {
+    count: 0,
+    next_offset: null,
+    notices: [
+      expect.stringContaining('law-ID order within each upstream page'),
+      'This offset is past the results. Retry with offset 0.',
+    ],
+  });
+});
+
+it.each([0, 3, 7, 11])(
+  'keeps the first unread position when replay times out at %i',
+  async (stop) => {
+    const deadline = controlKeywordDeadline();
+    const cursors = new Map([
+      [0, 3],
+      [3, 7],
+      [7, 11],
+    ]);
+    stubFetch(({ searchParams }) => {
+      const start = Number(searchParams.get('offset'));
+      if (start === stop) {
+        deadline.abort(new DOMException('Simulated scan timeout', 'TimeoutError'));
+        return new Response('Offline', { status: 503 });
+      }
+      return shortPage(start, cursors.get(start) ?? null);
+    });
+    const result = await runToolContract(searchText, {
+      keyword: '保険',
+      sections: main,
+      offset: 8,
+    });
+    expectJsonResult(result, { incomplete: true, next_offset: stop === 11 ? 11 : 8 });
+    expect(excerpts(result)).toEqual(stop === 11 ? ['保険8'] : []);
+  },
+);
+
+it('propagates caller cancellation during replay even when the deadline also expires', async () => {
+  const caller = new AbortController();
+  const deadline = controlKeywordDeadline();
+  const fetchMock = stubFetch(({ searchParams }) => {
+    const start = Number(searchParams.get('offset'));
+    if (start === 0) return shortPage(0, 3);
+    expect(start).toBe(3);
+    caller.abort(new DOMException('Caller stopped replay', 'AbortError'));
+    deadline.abort(new DOMException('Simulated scan timeout', 'TimeoutError'));
+    return new Response('Offline', { status: 503 });
+  });
+  const result = await runToolContract(
+    searchText,
+    { keyword: '保険', sections: main, offset: 8 },
+    { context: { signal: caller.signal } },
+  );
+  expectError(result, JsonRpcErrorCode.RequestCancelled, 'Caller stopped replay');
+  expect(fetchMock).toHaveBeenCalledTimes(2);
 });
 
 it('clips previews and highlights by Unicode code point, preserving unknown positions', async () => {
@@ -344,13 +560,16 @@ it.each([1000, 1001])('uses the upstream cap for a requested limit of %s', async
   expect(notices).toHaveLength(limit > 1000 ? 2 : 1);
   if (limit > 1000)
     expect(notices).toContain(
-      'This call serves up to 1000 snippets. Follow next_offset to continue.',
+      'Requested limit 1001 reduced to 1000. Follow next_offset to continue.',
     );
 });
 
-it('advertises the 1000-snippet ceiling in the input schema', () => {
+it('describes the 1000-snippet clamp without a validation maximum', () => {
   const schema = z.toJSONSchema(searchText.input, { io: 'input' });
-  expect(schema).toMatchObject({ properties: { limit: { maximum: 1000 } } });
+  expect(schema).toMatchObject({
+    properties: { limit: { description: expect.stringContaining('1000') } },
+  });
+  expect(JSON.parse(JSON.stringify(schema))).not.toHaveProperty('properties.limit.maximum');
 });
 
 it.each([
