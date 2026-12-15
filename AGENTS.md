@@ -2,9 +2,9 @@
 
 **Server:** japan-legislation-mcp-server
 **Version:** 0.4.0
-**Framework:** [@cyanheads/mcp-ts-core](https://www.npmjs.com/package/@cyanheads/mcp-ts-core) `^0.13.26`
+**Framework:** [@cyanheads/mcp-ts-core](https://www.npmjs.com/package/@cyanheads/mcp-ts-core) `^0.13.27`
 **Engines:** Bun ≥1.4.4, Node ≥24.0.0
-**MCP SDK:** `@modelcontextprotocol/server` ^2.4.0
+**MCP SDK:** `@modelcontextprotocol/server` ^2.5.0
 **Zod:** ^4.6.7
 
 > **Read the framework docs first:** `node_modules/@cyanheads/mcp-ts-core/CLAUDE.md` contains the full API reference — builders, Context, error codes, exports, patterns. This file covers server-specific conventions only.
@@ -95,7 +95,7 @@ For an upstream-backed tool, follow `src/mcp-server/tools/definitions/lookup-cit
 
 ### Server config
 
-None. e-Gov is keyless and the server reads only framework env vars, so there is no `src/config/`. If a setting is ever added, follow the `api-config` skill — `parseEnvConfig` so errors name the env var, and `z.stringbool()` for booleans, never `z.coerce.boolean()` (`Boolean("false")` is `true`).
+e-Gov is keyless. `src/config/server-config.ts` validates `JPLAW_CLAMP_LIMITS` in `setup` with `parseEnvConfig` and `z.stringbool()`. The default reduces oversized law search, text search and law read pages with a notice. Set it to `false` to advertise and enforce the maxima. Keep schema and handler behavior together in `src/services/page-limit.ts`.
 
 ### Server identity, instructions, and session posture
 
@@ -108,12 +108,13 @@ await createApp({
   sessionMode: 'stateless',
   usageReporting: { endpoint: 'https://telemetry.cyanheads.com/v1/reports' },
   skills: 'skills',
+  setup: loadServerConfig,
   instructions: '…', // call order, the asof floor, UnEnforced and placeholder dates, 出典 credit
   tools: [searchLaws, searchText, getProvision, getLaw, listRevisions, findSubordinateLaws, lookupCitation, listReference],
 });
 ```
 
-`name` and `title` are the unscoped package name (`lint:packaging` enforces the match); `description` comes from `package.json` and is never repeated here. `instructions` is sent on every `initialize`; keep the 出典 credit in it. `sessionMode: 'stateless'` fits a read-only data API, and a deployment's `MCP_SESSION_MODE` still overrides it. The server has no `setup()` or `teardown()`: its caches are in-process maps with no timers to release.
+`name` and `title` are the unscoped package name (`lint:packaging` enforces the match). `description` comes from `package.json`. Keep the 出典 credit in `instructions`, sent on every `initialize`. The read-only API uses stateless sessions unless a deployment overrides `MCP_SESSION_MODE`. Its caches have no timers to release in `teardown()`.
 
 ---
 
@@ -122,7 +123,7 @@ await createApp({
 - **Source credit.** Every result built from e-Gov data returns `attribution` (`src/services/egov/types.ts`): 出典：e-Gov法令検索 with the source URL and a statement that this server reformats the data. New upstream-backed outputs carry it too.
 - **One transport.** Every e-Gov request goes through `get()` in `src/services/egov/egov-client.ts`: a fixed origin and endpoint allowlist, redirects refused, at most two requests in flight per process, and retries for transient failures inside a 47 s deadline. Expected misses (`404004` for a law or revision, `400021` for an element, `404001` for no keyword hits or a missing revision history) surface as `EgovError` for the service to turn into `found: false` or an empty page; any other 400 or 404 becomes `upstream_rejected_query` with the upstream code.
 - **Misses are results.** A well-formed selector that matches nothing returns `{ found: false, guidance }`, plus `candidates` when several laws match exactly; resolution is exact, with no fuzzy ranking. Invalid input throws a declared reason through `ctx.fail`.
-- **Dates.** `asof` starts at `coverageFloor` (2017-04-01, `src/services/egov/reference.ts`), and `current_revision_status` is relative to today even on a historical read. Never derive an enforcement date from the revision ID's date component. `amendment_scheduled_enforcement_date` is e-Gov's placeholder (擬似的な施行期日) for a start date not yet fixed, such as 政令で定める日, and e-Gov then reports the same placeholder as `amendment_enforcement_date`; `normalizeRevision` marks such a revision `enforcement_date_placeholder: true`. No description or output may present a placeholder as a fixed schedule.
+- **Dates.** `asof` starts at `coverageFloor` (2017-04-01, `src/services/egov/reference.ts`), and `current_revision_status` is relative to today even on a historical read. Never derive an enforcement date from the revision ID's date component. `amendment_scheduled_enforcement_date` is e-Gov's placeholder (擬似的な施行期日) for a start date not yet fixed, such as 政令で定める日. `normalizeRevision` marks `enforcement_date_placeholder: true` when `amendment_enforcement_date` is absent or repeats the placeholder. A different reported date takes precedence. No description or output may present a placeholder as a fixed schedule.
 - **Caches are in-process.** The complete law list is one snapshot cached for two hours (at most two historical `asof` views beside the current one); revision histories and parsed law indexes are cached for five minutes, and a parsed index is reused only while e-Gov's `updated` for that revision is unchanged.
 
 ---
@@ -192,8 +193,10 @@ See framework CLAUDE.md and the `api-errors` skill for the full auto-classificat
 ```text
 src/
   index.ts                 # Server composition and tool registration
+  config/                  # Operator page-limit policy
   mcp-server/tools/definitions/  # Eight *.tool.ts definitions
   services/
+    page-limit.ts           # Count validation, clamping, notices and telemetry
     catalog/                # Law identity, metadata search, and revision history
     egov/                   # API transport, schemas, and reference vocabulary
     keyword/                # Japanese text search and page continuation
