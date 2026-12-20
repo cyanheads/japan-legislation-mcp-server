@@ -1,6 +1,6 @@
 # japan-legislation-mcp-server - Directory Structure
 
-Generated on: 2026-12-20 18:38:48
+Generated on: 2026-12-20 18:47:43
 
 ```text
 japan-legislation-mcp-server/
@@ -28,6 +28,7 @@ japan-legislation-mcp-server/
 │   ├── 0.2.x/
 │   ├── 0.3.x/
 │   ├── 0.4.x/
+│   ├── 0.5.x/
 │   └── template.md
 ├── docs/
 │   └── design.md
