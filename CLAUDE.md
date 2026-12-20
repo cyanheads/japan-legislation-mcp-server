@@ -44,7 +44,7 @@ Tailor suggestions to what's actually missing or stale — don't recite the full
 
 ## Patterns
 
-The server exposes eight read-only tools and the `japan-legislation-guide` skill resource.
+The server exposes nine read-only tools and the `japan-legislation-guide` skill resource.
 
 ### Tool
 
@@ -95,7 +95,7 @@ For an upstream-backed tool, follow `src/mcp-server/tools/definitions/lookup-cit
 
 ### Server config
 
-e-Gov is keyless. `src/config/server-config.ts` validates `JPLAW_CLAMP_LIMITS` in `setup` with `parseEnvConfig` and `z.stringbool()`. The default reduces oversized law search, text search and law read pages with a notice. Set it to `false` to advertise and enforce the maxima. Keep schema and handler behavior together in `src/services/page-limit.ts`.
+e-Gov is keyless. `src/config/server-config.ts` validates `JPLAW_CLAMP_LIMITS` in `setup` with `parseEnvConfig` and `z.stringbool()`. The default reduces oversized law search, text search, law read, and revision comparison pages with a notice. Set it to `false` to advertise and enforce the maxima. Keep schema and handler behavior together in `src/services/page-limit.ts`.
 
 ### Server identity, instructions, and session posture
 
@@ -110,7 +110,7 @@ await createApp({
   skills: 'skills',
   setup: loadServerConfig,
   instructions: '…', // call order, the asof floor, UnEnforced and placeholder dates, 出典 credit
-  tools: [searchLaws, searchText, getProvision, getLaw, listRevisions, findSubordinateLaws, lookupCitation, listReference],
+  tools: [searchLaws, searchText, getProvision, getLaw, listRevisions, compareRevisions, findSubordinateLaws, lookupCitation, listReference],
 });
 ```
 
@@ -194,7 +194,7 @@ See framework CLAUDE.md and the `api-errors` skill for the full auto-classificat
 src/
   index.ts                 # Server composition and tool registration
   config/                  # Operator page-limit policy
-  mcp-server/tools/definitions/  # Eight *.tool.ts definitions
+  mcp-server/tools/definitions/  # Nine *.tool.ts definitions
   services/
     page-limit.ts           # Count validation, clamping, notices and telemetry
     catalog/                # Law identity, metadata search, and revision history

@@ -1,6 +1,6 @@
 # japan-legislation-mcp-server - Directory Structure
 
-Generated on: 2026-12-15 08:12:45
+Generated on: 2026-12-20 18:38:48
 
 ```text
 japan-legislation-mcp-server/
@@ -151,6 +151,7 @@ japan-legislation-mcp-server/
 │   │   │   └── definitions/
 │   │   └── tools/
 │   │       └── definitions/
+│   │           ├── compare-revisions.tool.ts
 │   │           ├── find-subordinate-laws.tool.ts
 │   │           ├── get-law.tool.ts
 │   │           ├── get-provision.tool.ts
@@ -175,6 +176,7 @@ japan-legislation-mcp-server/
 │   │   │   ├── keyword-service.ts
 │   │   │   └── scoped-search.ts
 │   │   ├── law/
+│   │   │   ├── compare-revisions.ts
 │   │   │   ├── law-index.ts
 │   │   │   ├── law-service.ts
 │   │   │   ├── law-xml.ts
@@ -200,6 +202,7 @@ japan-legislation-mcp-server/
 │   │   ├── scoped-search.test.ts
 │   │   └── search-text.test.ts
 │   ├── law/
+│   │   ├── compare-revisions.test.ts
 │   │   ├── get-law-outline.test.ts
 │   │   └── law-contract.test.ts
 │   ├── mcp-server/

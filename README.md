@@ -1,7 +1,7 @@
 <div align="center">
   <h1>@cyanheads/japan-legislation-mcp-server</h1>
   <p><b>Search Japanese national laws in e-Gov, read provisions as of a date, and trace amendments via MCP. STDIO or Streamable HTTP.</b>
-  <div>8 Tools</div>
+  <div>9 Tools</div>
   </p>
 </div>
 
@@ -45,6 +45,7 @@ Japan’s national legislation from the Digital Agency’s [e-Gov Law API v2](ht
 | `jplaw_get_law` | Browse a revision’s outline, read selected text in pages, and find official downloads |
 | `jplaw_get_provision` | Read up to ten articles, paragraphs, or items from one revision |
 | `jplaw_list_revisions` | Trace a law’s amendment history and find exact revision IDs |
+| `jplaw_compare_revisions` | Compare two revisions of one law by provision address and appendix label |
 | `jplaw_find_subordinate_laws` | Find possible implementing orders, ordinances, and rules for an Act, with the evidence for each |
 | `jplaw_list_reference` | Look up law types, category codes, identifiers, query syntax, coverage, and e-Gov error codes |
 
@@ -61,25 +62,25 @@ Japan’s national legislation from the Digital Agency’s [e-Gov Law API v2](ht
 
 ### `jplaw_search_text` <sub>tool</sub>
 
-- `keyword` takes Japanese terms joined by a space (AND), `|` (OR), or `!` (NOT), or a `*`/`?` wildcard pattern without Boolean operators. Narrow with `law_types`, `categories`, `asof`, and `sections` (`mainprovision`, `supplprovision`, `amendsupplprovision`, `caption`, `enactstatement`, `relatedarticlenum`)
+- `keyword` takes Japanese terms joined by a space (AND), `|` (OR), or `!` (NOT), or a `*`/`?` wildcard pattern without Boolean operators. Narrow with `law_types`, `categories`, `asof`, and `sections` (`mainprovision`, `supplprovision`, `amendsupplprovision`, `caption`, `enactstatement`, `relatedarticlenum`). Cross-law e-Gov keyword search is width- and case-sensitive for ASCII letters and digits (`DNA`, `ＤＮＡ`, and `ｄｎａ` are distinct); join variants with `|` when needed
 - Up to 1,000 snippets per page, grouped by law and revision in law-ID order within each upstream page. Order can restart on the next page. Each carries its `section`, an `excerpt` with `highlights` ranges, and `excerpted` when the server shortened e-Gov’s preview; read complete text with `jplaw_get_law` or `jplaw_get_provision`
-- Supply `law` or `law_revision_id` for literal search within a revision. Matches include article captions and paragraph text, including headings, inline tables, and lists. Standalone paragraphs in the main text and supplements are searchable too. Reopen any hit with its `selector` as `jplaw_get_law.part` and `scoped.revision.law_revision_id`. When a hit includes `address`, you can also pass it to `jplaw_get_provision`. Cross-law operators and classification filters are available in the cross-law search.
+- Supply `law` or `law_revision_id` for literal search within a revision. Scoped search folds ASCII width and letter case (`DNA`, `ＤＮＡ`, and `ｄｎａ` match alike) while returning excerpts in the law's published text. Matches include article captions and paragraph text, including headings, inline tables, and lists. Standalone paragraphs in the main text and supplements are searchable too. Reopen any hit with its `selector` as `jplaw_get_law.part` and `scoped.revision.law_revision_id`. When a hit includes `address`, you can also pass it to `jplaw_get_provision`. Cross-law operators and classification filters are available in the cross-law search.
 - Continue at `next_offset` with the same query, even on an empty page if `incomplete` is true. Section and compound law-type filters use positions in the grouped previews before filtering. `upstream_total_count` counts those unfiltered previews.
 
 ---
 
 ### `jplaw_lookup_citation` <sub>tool</sub>
 
-- Each call resolves the first 25 `citations` and returns remaining inputs in `deferred`. Supply law numbers such as `平成15年法律第57号` (Japanese era or Gregorian year; kanji, Arabic, or full-width numerals), exact titles, abbreviations, or law IDs, each optionally followed by a 条/項/号 address and trailing sub-item markers or clause qualifiers such as `所得税法第二条第一項第三十号イ` or `民法第九十条ただし書`
-- One result per citation in input order, with `found`, `matched_form`, and the `law`, or `ambiguous: true` and `candidates`. A parsed address comes back as `address` and as a `provision` string for `jplaw_get_provision` (with any trailing marker or clause suffix in `qualifier`), and e-Gov can confirm an amending Act by its number or exact ID even when it has no standalone text. A confirmed Act is returned in `amending_act` with its `amendment_law_id`
-- If e-Gov cannot confirm an ID or an amending Act, follow the retry guidance for that citation. The other results stay in input order. A rejected query or a failed catalog load can still fail the call.
+- Each call resolves the first 25 `citations` and returns remaining inputs in `deferred`. Supply law numbers such as `平成15年法律第57号` (Japanese era or Gregorian year; kanji, Arabic, or full-width numerals), exact titles, abbreviations, parenthesized law-number forms copied from Japanese texts such as `個人情報保護法（平成15年法律第57号）`, or law IDs, each optionally followed by a 条/項/号 address and trailing sub-item markers or clause qualifiers such as `所得税法第二条第一項第三十号イ` or `民法第九十条ただし書`
+- One result per citation in input order, with `found`, `matched_form`, and the `law`, or `ambiguous: true` and `candidates`. When a parenthesized citation's title resolves to a different law than the law number, the item returns `found: false` naming both laws; when the title is not recognized in the catalog (such as a former title of a renamed law), it resolves by law number with a `notice` naming the current title. A parsed address comes back as `address` and as a `provision` string for `jplaw_get_provision` (with any trailing marker or clause suffix in `qualifier`), and e-Gov can confirm an amending Act by its number or exact ID even when it has no standalone text. A confirmed Act is returned in `amending_act` with its `amendment_law_id`
+- If e-Gov cannot confirm an ID or an amending Act, or if the 15-second amendment confirmation budget runs out before a probe is sent, follow the retry guidance for that citation. The other results stay in input order. A rejected query or a failed catalog load can still fail the call.
 
 ---
 
 ### `jplaw_get_law` <sub>tool</sub>
 
 - Pick the law with `law` (exact ID, number, title, or abbreviation) and the version with `asof` (YYYY-MM-DD, from 2017-04-01) or `law_revision_id`, never both; a revision ID alone also identifies the law
-- Without `part`, the default view is the whole outline. Use `outline: "headings"` to find a chapter, then pass its selector as `part` with `view: "outline"` to list its descendants. For text, `part` takes a Japanese label such as `本則`, `制定文`, `目次`, or `別表第1`, a structure path such as `第三編第二章`, an amending law number such as `令和八年法律第四十五号` (undated, dated XML form, or Arabic/Gregorian equivalents) to open that amendment supplement in `text` or `outline` view, a canonical selector from the outline, or `全部` for the whole law, where `include_amendment_suppl: true` adds the amending supplementary provisions. Results link the revision’s attachments and its `downloads` in XML, JSON, HTML, RTF, and DOCX, and list later law-level `UnEnforced` revisions in `upcoming_revisions` when available
+- Without `part`, the default view is the whole outline. Use `outline: "headings"` to find a chapter, then pass its selector as `part` with `view: "outline"` to list its descendants. For text, `part` takes a Japanese label such as `本則`, `制定文`, `目次`, or an appendix label such as `別表第1` or `別記様式1` (including appendices published with a trailing `（第…条関係）` suffix), a structure path such as `第三編第二章`, an amending law number such as `令和八年法律第四十五号` (undated, dated XML form, or Arabic/Gregorian equivalents) to open that amendment supplement in `text` or `outline` view, a canonical selector from the outline, or `全部` for the whole law, where `include_amendment_suppl: true` adds the amending supplementary provisions. Results report `attachments_count` (set `include_attachments: true` to return the full law-wide `attachments` array; inline `figures` still appear on returned text units), its `downloads` in XML, JSON, HTML, RTF, and DOCX, and later law-level `UnEnforced` revisions in `upcoming_revisions` when available
 - When selecting an amendment supplement or one of its descendants, check `selection.amending_law_num` for the published label. A conflicting promulgation date produces a `notice`. A date never breaks a tie between supplements.
 - Pages hold up to 150 complete outline entries or text units. Continue with `next_offset` as `offset`, keeping the view, outline filter, `part`, `include_amendment_suppl`, and the returned `law_revision_id`; if `revision.updated` changes between pages, restart at offset 0, because e-Gov can correct a revision without changing its ID
 
@@ -96,6 +97,14 @@ Japan’s national legislation from the Digital Agency’s [e-Gov Law API v2](ht
 
 - One law’s revisions in e-Gov’s newest-first order, each with its `law_revision_id`, `current_revision_status`, and the amending law’s number, title, promulgation date, and enforcement dates. Pass a `law_revision_id` to `jplaw_get_law` or `jplaw_get_provision` to read that version
 - Pass `amendment_law_id` to find every stage of one reform. Combine it with `statuses` and the inclusive `enforcement_from`/`enforcement_to` and `promulgation_from`/`promulgation_to` windows. Pass `page.next_offset` back as `offset` to continue.
+
+---
+
+### `jplaw_compare_revisions` <sub>tool</sub>
+
+- Pass `to_revision_id` (and optionally `from_revision_id`, defaulting to the immediate predecessor in `jplaw_list_revisions`) to list added, removed, and modified main provisions, original-supplement provisions, and appendices in document order, keyed by provision address or appendix label (excluding amending-Act `SupplProvision` sections)
+- Defaults to `include_text: false` and `limit: 25` (`limit: 10` when `include_text: true`, capped at 100). With `include_text: true`, changed provisions carry `before_markdown` and `after_markdown` while changed appendices report status and label only; read appendix text with `jplaw_get_law`
+- Continue with `next_offset` as `offset` and the same revision IDs. Fails retryably with `comparison_timeout` if both revisions cannot be loaded within the 47-second deadline
 
 ---
 
@@ -166,7 +175,7 @@ By default, requests above a page limit return the capped page and a notice with
 
 | Variable | Description | Default |
 |:---|:---|:---|
-| `JPLAW_CLAMP_LIMITS` | Set to `false` to reject limits above 1,000 for either search or 150 for `jplaw_get_law`. | `true` |
+| `JPLAW_CLAMP_LIMITS` | Set to `false` to reject limits above 1,000 for either search, 150 for `jplaw_get_law`, or 100 for `jplaw_compare_revisions`. | `true` |
 | `MCP_TRANSPORT_TYPE` | Transport: `stdio` or `http`. | `stdio` |
 | `MCP_HTTP_HOST` | HTTP bind address. | `127.0.0.1` |
 | `MCP_HTTP_PORT` | HTTP server port. | `3010` |
@@ -229,7 +238,7 @@ The image defaults to HTTP transport, stateless session mode, and logs to `/var/
 
 | Directory | Purpose |
 |:---|:---|
-| `src/index.ts` | `createApp()` entry point: registers the eight tools and the server instructions. |
+| `src/index.ts` | `createApp()` entry point: registers the nine tools and the server instructions. |
 | `src/config/` | Server settings validated at startup. |
 | `src/mcp-server/tools/definitions` | Tool definitions (`*.tool.ts`). |
 | `src/services/egov` | e-Gov transport, wire schemas, and reference vocabulary. |
