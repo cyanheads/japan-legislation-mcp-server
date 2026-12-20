@@ -627,3 +627,44 @@ it('returns the first unprocessed upstream offset when a filtered scan reaches i
   });
   expect(fetchMock).toHaveBeenCalledTimes(2);
 });
+
+it('adds an ASCII width/case notice on empty cross-law results only for queries containing ASCII letters or digits (#51)', async () => {
+  stubFetch(() => Response.json({ items: [], total_count: 0, next_offset: null }));
+
+  for (const keyword of ['DNA', 'ＤＮＡ', 'mm', '2025', '２０２５']) {
+    const empty = await runToolContract(searchText, { keyword });
+    expectJsonResult(empty, {
+      count: 0,
+      notices: expect.arrayContaining([
+        expect.stringMatching(/ASCII width and case literally.*A\|Ａ/u),
+      ]),
+    });
+  }
+
+  // Pure Japanese query without ASCII letters or digits must NOT get the ASCII notice
+  const japanese = await runToolContract(searchText, { keyword: '存在しない条文' });
+  expectJsonResult(japanese, { count: 0 });
+  expect(responseText(japanese)).not.toContain('A|Ａ');
+
+  // Past-end offset with ASCII query gets past-end notice, not width notice
+  stubFetch(() => Response.json({ items: [], total_count: 3, next_offset: null }));
+  const pastEnd = await runToolContract(searchText, { keyword: 'DNA', offset: 3 });
+  expectJsonResult(pastEnd, {
+    count: 0,
+    notices: [expect.any(String), 'This offset is past the results. Retry with offset 0.'],
+  });
+  expect(responseText(pastEnd)).not.toContain('A|Ａ');
+
+  // Non-empty ASCII result does NOT get the width notice
+  const law = wireLaw(actId, 'Act', '対象法');
+  stubFetch(() =>
+    Response.json({
+      items: [{ ...law, sentences: [{ position: 'mainprovision', text: '<mark>mm</mark>' }] }],
+      total_count: 1,
+      next_offset: null,
+    }),
+  );
+  const hit = await runToolContract(searchText, { keyword: 'mm' });
+  expectJsonResult(hit, { count: 1 });
+  expect(responseText(hit)).not.toContain('A|Ａ');
+});

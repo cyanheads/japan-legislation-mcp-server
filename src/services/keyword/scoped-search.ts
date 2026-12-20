@@ -1,10 +1,11 @@
 /**
- * @fileoverview Literal, addressable keyword search over one indexed law revision.
+ * @fileoverview Addressable keyword search over one indexed law revision.
  * @module services/keyword/scoped-search
  */
 import { z } from '@cyanheads/mcp-ts-core';
 import type { Element } from '@xmldom/xmldom';
-import type { LawIndex } from '@/services/law/law-index.js';
+import { foldLawName } from '@/services/catalog/fold-law-name.js';
+import { formatParagraphNumber, type LawIndex } from '@/services/law/law-index.js';
 import { provisionInputSchema } from '@/services/law/provision-address.js';
 
 /** A hit can be reopened by selector, with provision coordinates when available. */
@@ -30,10 +31,8 @@ export const scopedMatchSchema = z
       )
       .describe('Matching ranges in the excerpt, measured in Unicode code points.'),
   })
-  .describe('One provision matching the literal terms.');
+  .describe('One provision matching the terms (ASCII width- and case-folded).');
 
-const kanjiDigits = '〇一二三四五六七八九';
-const placeUnits = ['千', '百', '十', ''];
 const excerptSize = 240;
 const sentenceContainers = new Set([
   'Paragraph',
@@ -66,18 +65,6 @@ const textElements = new Set([
   'RemarksLabel',
 ]);
 const inlineElements = new Set(['Line', 'Ruby', 'Sup', 'Sub', 'ArithFormula']);
-
-function paragraphNumber(number: number): string {
-  const digits = String(number);
-  if (digits.length > placeUnits.length) return digits;
-  return [...digits.padStart(placeUnits.length, '0')]
-    .map((digit, place) =>
-      digit === '0'
-        ? ''
-        : `${digit === '1' && place < 3 ? '' : kanjiDigits[Number(digit)]}${placeUnits[place]}`,
-    )
-    .join('');
-}
 
 function sentenceText(node: Element): string {
   let result = '';
@@ -134,7 +121,7 @@ function provisionText(root: Element): string {
   return sentences.join('\n');
 }
 
-function excerptOf(source: string, terms: string[], first: number) {
+function excerptOf(source: string, foldedSource: string, foldedTerms: string[], first: number) {
   const characters = [...source];
   const from = Math.max(
     0,
@@ -153,13 +140,13 @@ function excerptOf(source: string, terms: string[], first: number) {
   offsets.set(units, points);
 
   const highlights: { start: number; end: number }[] = [];
-  for (const term of terms) {
-    let at = source.indexOf(term, Math.max(0, left - term.length + 1));
+  for (const term of foldedTerms) {
+    let at = foldedSource.indexOf(term, Math.max(0, left - term.length + 1));
     while (at !== -1 && at < right) {
       const start = offsets.get(Math.max(0, at - left));
       const end = offsets.get(Math.min(right, at + term.length) - left);
       if (start !== undefined && end !== undefined) highlights.push({ start, end });
-      at = source.indexOf(term, at + term.length);
+      at = foldedSource.indexOf(term, at + term.length);
     }
   }
   highlights.sort((a, b) => a.start - b.start || a.end - b.end);
@@ -180,7 +167,7 @@ export function searchScopedProvisions(
   limit: number,
   signal: AbortSignal,
 ) {
-  const terms = [...new Set(keyword.split(/\s+/u))];
+  const foldedTerms = [...new Set(keyword.split(/\s+/u).map(foldLawName))];
   const matches: z.output<typeof scopedMatchSchema>[] = [];
   let total = 0;
   for (const {
@@ -192,9 +179,10 @@ export function searchScopedProvisions(
   } of index.searchableProvisions()) {
     signal.throwIfAborted();
     const source = provisionText(element);
-    let first = source.length;
-    for (const term of terms) {
-      const at = source.indexOf(term);
+    const foldedSource = foldLawName(source);
+    let first = foldedSource.length;
+    for (const term of foldedTerms) {
+      const at = foldedSource.indexOf(term);
       if (at < 0) {
         first = -1;
         break;
@@ -205,12 +193,14 @@ export function searchScopedProvisions(
     if (total++ < offset || matches.length >= limit) continue;
     const number = address?.paragraph ?? standaloneNumber;
     const paragraph =
-      number && Number.isSafeInteger(number) && number > 0 ? `第${paragraphNumber(number)}項` : '';
+      number && Number.isSafeInteger(number) && number > 0
+        ? `第${formatParagraphNumber(number)}項`
+        : '';
     matches.push({
       selector,
       ...(address ? { address } : {}),
       label: label + paragraph,
-      ...excerptOf(source, terms, first),
+      ...excerptOf(source, foldedSource, foldedTerms, first),
     });
   }
   return { matches, total };

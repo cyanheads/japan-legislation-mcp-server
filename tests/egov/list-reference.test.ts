@@ -136,10 +136,12 @@ it('lists supported cross-law keyword examples in both response surfaces', async
     { code: '保険|共済', label: 'OR' },
     { code: '保険 !給付', label: 'NOT' },
     { code: '保*料', label: 'Wildcards' },
+    { code: 'A|Ａ', label: 'ASCII width and case' },
   ];
   expect(result.structuredContent).toMatchObject({ entries: examples });
   for (const { code, label } of examples)
     expect(responseText(result)).toContain(`- \`${code}\` — ${label}`);
+  expect(responseText(result)).toContain('ASCII letters and digits literally by width and case');
   expect(responseText(result)).not.toContain('(保険|共済) 給付');
 });
 

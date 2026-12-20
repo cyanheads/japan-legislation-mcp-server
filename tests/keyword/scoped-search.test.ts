@@ -547,3 +547,66 @@ it('exposes e-Gov query rejections through the existing declared recovery', asyn
     },
   });
 });
+
+it('folds ASCII width and case in scoped search while preserving original excerpts, highlight offsets, and non-ASCII matching (#51)', async () => {
+  const fresh = revisionId(actId, '20261001');
+  const xml =
+    `<MainProvision>` +
+    article(1, '第一条', paragraph(1, sentence('𠮷野のＤＮＡ鑑定及び２０２５年mm基準（ｲﾛﾊ）'))) +
+    `</MainProvision>`;
+  stubFetch(() => Response.json(wireText(xml, fresh)));
+
+  for (const keyword of ['DNA', 'dna', 'ｄｎａ', 'ＤＮＡ']) {
+    expectJsonResult(await runToolContract(searchText, { law_revision_id: fresh, keyword }), {
+      count: 1,
+      scoped: {
+        found: true,
+        total_count: 1,
+        matches: [
+          {
+            excerpt: '𠮷野のＤＮＡ鑑定及び２０２５年mm基準（ｲﾛﾊ）',
+            highlights: [{ start: 3, end: 6 }],
+          },
+        ],
+      },
+    });
+  }
+
+  // Multi-term AND across mixed widths/cases + deduplicated equivalent terms
+  expectJsonResult(
+    await runToolContract(searchText, {
+      law_revision_id: fresh,
+      keyword: 'dna ＤＮＡ 2025 ＭＭ',
+    }),
+    {
+      count: 1,
+      scoped: {
+        found: true,
+        total_count: 1,
+        matches: [
+          {
+            excerpt: '𠮷野のＤＮＡ鑑定及び２０２５年mm基準（ｲﾛﾊ）',
+            highlights: [
+              { start: 3, end: 6 },
+              { start: 10, end: 14 },
+              { start: 15, end: 17 },
+            ],
+          },
+        ],
+      },
+    },
+  );
+
+  // Non-goal: half-width katakana is NOT folded to full-width katakana
+  expectJsonResult(
+    await runToolContract(searchText, { law_revision_id: fresh, keyword: 'イロハ' }),
+    {
+      count: 0,
+      scoped: { found: true, total_count: 0, matches: [] },
+    },
+  );
+  expectJsonResult(await runToolContract(searchText, { law_revision_id: fresh, keyword: 'ｲﾛﾊ' }), {
+    count: 1,
+    scoped: { found: true, total_count: 1 },
+  });
+});

@@ -71,6 +71,12 @@ const reference: Record<z.infer<typeof topicSchema>, Entry[]> = {
       detail:
         'jplaw_lookup_citation accepts positional or digit-by-digit kanji, Arabic or full-width digits, Gregorian years, and 元年 for year one. Give the issuing authority in 府省令 or 規則 citations when possible.',
     },
+    {
+      code: '法律名（法令番号）',
+      label: 'Title with parenthesized law number',
+      detail:
+        'jplaw_lookup_citation accepts full-width or half-width parentheses after a title (optionally followed by a provision address) when whole-string title lookup does not match. The law number resolves the law or confirms an amending Act; a title that resolves to a different law returns a conflict naming both laws, and an unrecognized title resolves with a notice naming the current title.',
+    },
   ],
   identifiers: [
     {
@@ -126,7 +132,7 @@ const reference: Record<z.infer<typeof topicSchema>, Entry[]> = {
       code: '保険 給付',
       label: 'AND',
       detail:
-        'Separate Japanese terms with a space. When law or law_revision_id selects a revision, all terms must occur in one provision. The operators below apply to cross-law search.',
+        'Separate Japanese terms with a space. When law or law_revision_id selects a revision, all terms must occur in one provision and ASCII width and case are folded. The operators below apply to cross-law search.',
     },
     { code: '保険|共済', label: 'OR', detail: 'Separate alternatives with |.' },
     { code: '保険 !給付', label: 'NOT', detail: 'Prefix the excluded term with !.' },
@@ -135,6 +141,12 @@ const reference: Record<z.infer<typeof topicSchema>, Entry[]> = {
       label: 'Wildcards',
       detail:
         '* matches zero or more characters, and ? matches exactly one. Use wildcards separately from Boolean syntax.',
+    },
+    {
+      code: 'A|Ａ',
+      label: 'ASCII width and case',
+      detail:
+        'Cross-law e-Gov search matches ASCII letters and digits literally by width and case, and statutes use both half-width and full-width forms. Retry the other width or case, or use A|Ａ for a single non-wildcard term. Scoped search (with law or law_revision_id) folds ASCII width and case automatically.',
     },
   ],
   coverage: [

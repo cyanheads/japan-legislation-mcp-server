@@ -25,7 +25,7 @@ const queryFields = {
     .trim()
     .min(1)
     .describe(
-      'Japanese body text. Across laws use space (AND), | (OR), ! (NOT), or * and ? wildcards. In one revision, join literal terms by whitespace (AND within one provision).',
+      'Japanese body text. Across laws use space (AND), | (OR), ! (NOT), or * and ? wildcards; e-Gov matches ASCII width and case literally. In one revision, join terms by whitespace (AND within one provision, ASCII width- and case-folded).',
     ),
   law_types: z
     .array(lawTypeSchema.describe('An e-Gov law type.'))
@@ -90,7 +90,7 @@ const scopedSchema = z
 export const searchText = tool('jplaw_search_text', {
   title: 'Search Japanese Law Text',
   description:
-    'Search Japanese statutes across laws for highlighted previews grouped by law. Filter with sections and continue with next_offset and the same filters. Read exact text with jplaw_get_law or jplaw_get_provision. Supply law or law_revision_id for literal search of paragraphs with their headings, inline tables and lists, and article captions. Reopen a scoped match with its selector as jplaw_get_law.part or, when present, its address as a jplaw_get_provision.provisions entry. Pin the returned revision for reads and paging. Restart if revision.updated changes.',
+    'Search Japanese statutes across laws for highlighted previews grouped by law. Filter with sections and continue with next_offset and the same filters. Read exact text with jplaw_get_law or jplaw_get_provision. Supply law or law_revision_id for single-revision search (ASCII width- and case-folded; no Boolean or wildcard operators) of paragraphs with their headings, inline tables and lists, and article captions. Reopen a scoped match with its selector as jplaw_get_law.part or, when present, its address as a jplaw_get_provision.provisions entry. Pin the returned revision for reads and paging. Restart if revision.updated changes.',
   annotations: { readOnlyHint: true, idempotentHint: true, openWorldHint: true },
   input: z.object({
     ...queryFields,
@@ -273,10 +273,16 @@ export const searchText = tool('jplaw_search_text', {
         notices.push('Retry at offset zero to check whether this search has matches.');
       else if (total && offset >= total)
         notices.push('This offset is past the results. Retry with offset 0.');
-      else
+      else {
         notices.push(
           'Try Japanese terms, fewer section or law filters, or jplaw_search_laws for titles.',
         );
+        if (/[A-Za-z0-9Ａ-Ｚａ-ｚ０-９]/u.test(fields.keyword)) {
+          notices.push(
+            'Cross-law e-Gov search matches ASCII width and case literally, and statutes use both half-width and full-width forms. Retry with the other width or case, or use A|Ａ for a single non-wildcard term.',
+          );
+        }
+      }
     }
     return {
       groups,
