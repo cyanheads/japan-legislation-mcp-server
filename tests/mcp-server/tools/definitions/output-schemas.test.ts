@@ -5,6 +5,7 @@
 import { z } from '@cyanheads/mcp-ts-core';
 import { runToolContract } from '@cyanheads/mcp-ts-core/testing';
 import { afterEach, expect, it, vi } from 'vitest';
+import { compareRevisions } from '@/mcp-server/tools/definitions/compare-revisions.tool.js';
 import { findSubordinateLaws } from '@/mcp-server/tools/definitions/find-subordinate-laws.tool.js';
 import { getLaw } from '@/mcp-server/tools/definitions/get-law.tool.js';
 import { getProvision } from '@/mcp-server/tools/definitions/get-provision.tool.js';
@@ -23,6 +24,7 @@ const tools = [
   getProvision,
   getLaw,
   listRevisions,
+  compareRevisions,
   findSubordinateLaws,
   lookupCitation,
   listReference,

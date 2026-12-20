@@ -26,9 +26,9 @@ const defaultLabels = new Map([
 ]);
 const appendix = /^(?:SupplProvision)?Appdx(?!.*Title$)/u;
 const rootPartKinds = new Map([...defaultLabels].map(([kind, label]) => [label, kind]));
-const appendixLabel = '(?:別[表記図紙]|附[表図]|様式)';
+const appendixLabel = '(?:別記様式|別[表記図紙]|附則(?:別[表記図紙]|様式)|附[表図]|様式)';
 const recognizedLabel = new RegExp(`^(?:前文|附則|${appendixLabel})`, 'u');
-const appendixOrdinal = new RegExp(`^(${appendixLabel}第)(${numeral}(?:の${numeral})*)`, 'u');
+const appendixOrdinal = new RegExp(`^(${appendixLabel})第?(${numeral}(?:の${numeral})*)`, 'u');
 /** Revision-relative paths emitted by the XML index. */
 export const canonicalSelector = /^LawBody\[1\](?:\/[A-Za-z][A-Za-z0-9]*\[[1-9]\d*\])*$/u;
 const structureToken = new RegExp(`第(${numeral})(編|章|節|款|目)((?:の${numeral})*)`, 'gu');
@@ -71,6 +71,38 @@ type OperativeScope = {
   amendment?: string;
   articles: Map<string, IndexedNode>;
   ranges: { start: string; end: string; node: IndexedNode }[];
+};
+
+const kanjiDigits = '〇一二三四五六七八九';
+const placeUnits = ['千', '百', '十', ''];
+const sentinelRevision = '_';
+const emptyAttachments: ReadonlyMap<string, Figure> = new Map();
+
+/** Render a positive paragraph number in standard Japanese kanji numerals. */
+export function formatParagraphNumber(number: number): string {
+  const digits = String(number);
+  if (digits.length > placeUnits.length) return digits;
+  return [...digits.padStart(placeUnits.length, '0')]
+    .map((digit, place) =>
+      digit === '0'
+        ? ''
+        : `${digit === '1' && place < 3 ? '' : kanjiDigits[Number(digit)]}${placeUnits[place]}`,
+    )
+    .join('');
+}
+
+function normalizeComparisonText(markdown: string): string {
+  return markdown.replace(/\s+/gu, ' ').trim();
+}
+
+/** One comparable provision or appendix unit extracted from a pinned revision. */
+export type ComparableUnit = {
+  key: string;
+  kind: 'provision' | 'appendix';
+  label: string;
+  address?: ProvisionAddress;
+  normalizedText: string;
+  render: () => string;
 };
 
 type SearchableProvision = {
@@ -117,6 +149,20 @@ function amendmentLawNumberMatches(
     submitted.issuer === target.issuer &&
     submitted.serialKey === target.serialKey
   );
+}
+
+function stripRelationSuffix(label: string): string | undefined {
+  if (!label.endsWith('関係)')) return undefined;
+  let depth = 0;
+  for (let i = label.length - 1; i >= 0; i--) {
+    const ch = label[i];
+    if (ch === ')') depth++;
+    else if (ch === '(') {
+      depth--;
+      if (depth === 0) return i > 0 ? label.slice(0, i) : undefined;
+    }
+  }
+  return undefined;
 }
 
 function normalizeAppendixOrdinal(label: string): string {
@@ -440,6 +486,154 @@ export class LawIndex {
     }
   }
 
+  /**
+   * Extract operative provisions and appendices in document order for revision comparison.
+   * Excludes deleted articles/ranges and amending-Act supplementary provisions.
+   */
+  comparableUnits(): ComparableUnit[] {
+    const units: ComparableUnit[] = [];
+    const origSupplOrder = new Map<IndexedNode, { origIndex: number; scope: OperativeScope }>();
+    let origSupplCount = 0;
+    let supplSeen = 0;
+    for (const node of this.root.children) {
+      if (node.entry.kind !== 'SupplProvision') continue;
+      const scope = this.supplements[supplSeen++];
+      if (scope && !scope.amendment) {
+        origSupplOrder.set(node, { origIndex: ++origSupplCount, scope });
+      }
+    }
+
+    const standaloneOrdinals = new Map<string, number>();
+    const appendixCounts = new Map<string, number>();
+
+    const renderUnit = (
+      element: Element,
+      caption: Element | undefined,
+      revision: string,
+      attachments: ReadonlyMap<string, Figure>,
+    ) => {
+      const body = renderXml(element, revision, attachments).markdown;
+      if (!caption) return body;
+      const cap = renderXml(caption, revision, attachments).markdown;
+      return cap && body ? `${cap}\n\n${body}` : cap || body;
+    };
+
+    const enclosingSupplement = (node: IndexedNode): IndexedNode | undefined => {
+      for (let current: IndexedNode | undefined = node.parent; current; current = current.parent) {
+        if (current.entry.kind === 'SupplProvision') return current;
+      }
+      return undefined;
+    };
+
+    for (const node of this.outlineNodes) {
+      const { kind } = node.entry;
+      const supplNode = enclosingSupplement(node);
+      if (supplNode?.entry.amending_law_num) continue;
+      const origInfo = supplNode ? origSupplOrder.get(supplNode) : undefined;
+      if (supplNode && !origInfo) continue;
+
+      const scope = origInfo ? origInfo.scope : this.main;
+      const scopeKey = origInfo ? `suppl:${origInfo.origIndex}` : 'main';
+      const scopePrefix = origInfo
+        ? origSupplCount > 1
+          ? `附則（${origInfo.origIndex}）`
+          : '附則'
+        : '';
+
+      if (appendix.test(kind)) {
+        const appdxScope = origInfo ? scopeKey : 'root';
+        const baseKey = `appdx:${appdxScope}:${normalizeLabel(node.entry.label)}`;
+        const occurrence = (appendixCounts.get(baseKey) ?? 0) + 1;
+        appendixCounts.set(baseKey, occurrence);
+        const key = occurrence === 1 ? baseKey : `${baseKey}#${occurrence}`;
+        units.push({
+          key,
+          kind: 'appendix',
+          label: node.entry.label,
+          normalizedText: normalizeComparisonText(
+            renderXml(node.element, sentinelRevision, emptyAttachments).markdown,
+          ),
+          render: () => '',
+        });
+        continue;
+      }
+
+      if (kind === 'Paragraph') {
+        const rawNum = Number(node.element.getAttribute('Num'));
+        const hasValidNum = Number.isSafeInteger(rawNum) && rawNum > 0;
+        const ordinal = (standaloneOrdinals.get(scopeKey) ?? 0) + 1;
+        standaloneOrdinals.set(scopeKey, ordinal);
+        const keySuffix = hasValidNum ? String(rawNum) : `pos_${ordinal}`;
+        const labelBase = origInfo ? scopePrefix : '本則';
+        const paraSuffix = hasValidNum ? `第${formatParagraphNumber(rawNum)}項` : '';
+        units.push({
+          key: `${scopeKey}:standalone:${keySuffix}`,
+          kind: 'provision',
+          label: `${labelBase}${paraSuffix}`,
+          normalizedText: normalizeComparisonText(
+            renderXml(node.element, sentinelRevision, emptyAttachments).markdown,
+          ),
+          render: () => renderXml(node.element, this.revision, this.attachments).markdown,
+        });
+        continue;
+      }
+
+      if (kind !== 'Article') continue;
+      const number = node.element.getAttribute('Num');
+      if (
+        !number ||
+        node.entry.deletion_label ||
+        scope.articles.get(number) !== node ||
+        !isProvisionNumber(number)
+      )
+        continue;
+
+      const baseAddress: ProvisionAddress = {
+        scope: origInfo ? 'supplement' : 'main',
+        article: number,
+        ...(origInfo?.scope.occurrence && { supplement: origInfo.scope.occurrence }),
+      };
+      const articleLabel = `${scopePrefix}${node.entry.label}`;
+      const paragraphs = numberedParagraphs(directParagraphs(node));
+      if (!paragraphs.length) {
+        units.push({
+          key: `${scopeKey}:article:${number}`,
+          kind: 'provision',
+          label: articleLabel,
+          address: baseAddress,
+          normalizedText: normalizeComparisonText(
+            renderXml(node.element, sentinelRevision, emptyAttachments).markdown,
+          ),
+          render: () => renderXml(node.element, this.revision, this.attachments).markdown,
+        });
+        continue;
+      }
+
+      const caption = child(node.element, 'ArticleCaption');
+      const seen = new Set<number>();
+      let isFirstParagraph = true;
+      for (const { node: paragraph, number: paraNum } of paragraphs) {
+        if (seen.has(paraNum)) continue;
+        seen.add(paraNum);
+        const attachedCaption = isFirstParagraph ? caption : undefined;
+        isFirstParagraph = false;
+        units.push({
+          key: `${scopeKey}:article:${number}:p:${paraNum}`,
+          kind: 'provision',
+          label: `${articleLabel}第${formatParagraphNumber(paraNum)}項`,
+          address: { ...baseAddress, paragraph: paraNum },
+          normalizedText: normalizeComparisonText(
+            renderUnit(paragraph.element, attachedCaption, sentinelRevision, emptyAttachments),
+          ),
+          render: () =>
+            renderUnit(paragraph.element, attachedCaption, this.revision, this.attachments),
+        });
+      }
+    }
+
+    return units;
+  }
+
   private selected(node: IndexedNode, suppliedDate?: string) {
     let amendingLawNum: string | undefined;
     for (let current: IndexedNode | undefined = node; current; current = current.parent) {
@@ -475,7 +669,7 @@ export class LawIndex {
     const ordinal = normalizeAppendixOrdinal(label);
     const submittedLawNumber = parseAmendmentLawNumber(label);
     const candidates = rootKind ? this.root.children : this.outlineNodes;
-    const matches = candidates.filter((node) => {
+    let matches = candidates.filter((node) => {
       if (rootKind) return node.entry.kind === rootKind;
       if (path) {
         if (!headings.has(node.entry.kind)) return false;
@@ -510,6 +704,13 @@ export class LawIndex {
         candidateLabel === label
       );
     });
+    if (!matches.length && !rootKind && !path && !label.includes('(')) {
+      matches = candidates.filter((node) => {
+        if (!appendix.test(node.entry.kind)) return false;
+        const stripped = stripRelationSuffix(normalizeLabel(node.entry.label));
+        return stripped !== undefined && normalizeAppendixOrdinal(stripped) === ordinal;
+      });
+    }
     if (
       !matches.length &&
       !rootKind &&

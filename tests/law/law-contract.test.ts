@@ -630,8 +630,9 @@ it('offers actual body selectors, unmatched TOC entries, and separately reachabl
       format,
       url: `https://laws.e-gov.go.jp/api/2/law_file/${format}/${revision}`,
     })),
-    attachments: [{ src: figureSrc, url: figureUrl, updated }],
+    attachments_count: 1,
   });
+  expect(outline.structuredContent).not.toHaveProperty('attachments');
   expectJsonResult(await runToolContract(law, { ...query, part: '第一章／第一節' }), {
     selection: { selector: section },
     units: [{ selector: section, markdown: expect.stringContaining('第四条の三の二') }],

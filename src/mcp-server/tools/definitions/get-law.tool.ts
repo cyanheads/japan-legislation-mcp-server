@@ -29,7 +29,7 @@ export const getLaw = tool('jplaw_get_law', {
       .trim()
       .optional()
       .describe(
-        'Japanese part label (such as 本則, 制定文, 目次, or 別表第1), structure path, amending law number (such as 令和八年法律第四十五号), or canonical selector from this revision. Use 全部 for the whole law. A promulgation date does not disambiguate supplements. Check notice for conflicting dates.',
+        'Japanese part label (such as 本則, 制定文, 目次, 別表第1, or 別記様式1; appendix matching ignores trailing （…関係）), structure path, amending law number (such as 令和八年法律第四十五号), or canonical selector from this revision. Use 全部 for the whole law. A promulgation date does not disambiguate supplements. Check notice for conflicting dates.',
       ),
     view: z
       .enum(['outline', 'text'])
@@ -48,6 +48,12 @@ export const getLaw = tool('jplaw_get_law', {
       .default(false)
       .describe(
         'Include amending supplementary provisions in whole-law text. Outlines include them within the selected scope. Explicit supplement selections always include the selected supplement.',
+      ),
+    include_attachments: z
+      .boolean()
+      .default(false)
+      .describe(
+        'Include the full revision-wide attachment list. Text units always carry their own figures.',
       ),
     offset: z
       .int()
@@ -110,7 +116,14 @@ export const getLaw = tool('jplaw_get_law', {
     attachments: z
       .array(figureSchema)
       .optional()
-      .describe('Attachment descriptors for the pinned revision.'),
+      .describe(
+        'Revision-wide attachment descriptors for the pinned revision. Included only when include_attachments is true and the selection resolved.',
+      ),
+    attachments_count: z
+      .int()
+      .nonnegative()
+      .optional()
+      .describe('Total attachments on this revision.'),
     downloads: z
       .array(
         z
@@ -192,7 +205,7 @@ export const getLaw = tool('jplaw_get_law', {
     },
   ],
   async handler(input, ctx) {
-    const { offset, include_amendment_suppl } = input;
+    const { offset, include_amendment_suppl, include_attachments } = input;
     const part = input.part || undefined;
     const view = input.view ?? (part ? 'text' : 'outline');
     if (part?.startsWith('LawBody') && !canonicalSelector.test(part))
@@ -204,7 +217,13 @@ export const getLaw = tool('jplaw_get_law', {
       return { ...result, truncated: false };
     }
     const { law, revision, asof, index, downloads, attachments, attribution } = result;
-    const base = { law, revision, downloads, attachments, attribution };
+    const base = {
+      law,
+      revision,
+      downloads,
+      attachments_count: attachments.length,
+      attribution,
+    };
     const selection = {
       asof,
       part,
@@ -246,6 +265,7 @@ export const getLaw = tool('jplaw_get_law', {
     if (notices.length) ctx.enrich.notice(notices.join(' '));
     const resolvedBase = {
       ...base,
+      ...(include_attachments ? { attachments } : {}),
       ...(upcoming?.length ? { upcoming_revisions: upcoming } : {}),
       selection: {
         ...selection,

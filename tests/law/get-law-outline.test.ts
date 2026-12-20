@@ -546,3 +546,186 @@ it('selects amendment 附則 by amending law number across dated, undated, Arabi
     error: { data: { reason: 'invalid_part' } },
   });
 });
+
+it('matches appendix titles ignoring trailing （…関係）, supports 別記様式 and 附則別表/様式 without 第, and lets exact labels win (#52)', async () => {
+  stubLawBody(`
+<MainProvision/>
+<AppdxTable><AppdxTableTitle>別表第一（第二条関係）</AppdxTableTitle></AppdxTable>
+<AppdxTable><AppdxTableTitle>別表第一の二（第三条関係）</AppdxTableTitle></AppdxTable>
+<AppdxTable><AppdxTableTitle>別表第十一（第十一条関係）</AppdxTableTitle></AppdxTable>
+<AppdxStyle><AppdxStyleTitle>別記様式一</AppdxStyleTitle></AppdxStyle>
+<AppdxStyle><AppdxStyleTitle>別記様式二（第五条関係）</AppdxStyleTitle></AppdxStyle>
+<AppdxFig><AppdxFigTitle>別図1（第六条関係）</AppdxFigTitle></AppdxFig>
+<AppdxNote><AppdxNoteTitle>別紙第一（第七条関係）</AppdxNoteTitle></AppdxNote>
+<AppdxNote><AppdxNoteTitle>別記第十二の二（配置図）</AppdxNoteTitle></AppdxNote>
+<AppdxStyle><AppdxStyleTitle>附表第一（第八条関係）</AppdxStyleTitle></AppdxStyle>
+<AppdxFig><AppdxFigTitle>附図一（第九条関係）</AppdxFigTitle></AppdxFig>
+<AppdxStyle><AppdxStyleTitle>様式第1号（第十条関係）</AppdxStyleTitle></AppdxStyle>
+<SupplProvision>
+  <SupplProvisionLabel>附則</SupplProvisionLabel>
+  <SupplProvisionAppdxTable><SupplProvisionAppdxTableTitle>附則別表第一（附則第二条関係）</SupplProvisionAppdxTableTitle></SupplProvisionAppdxTable>
+  <SupplProvisionAppdxStyle><SupplProvisionAppdxStyleTitle>附則様式一（附則第三条関係）</SupplProvisionAppdxStyleTitle></SupplProvisionAppdxStyle>
+</SupplProvision>
+`);
+
+  // 別表第一 / 別表第1 / 別表1 / full title all select AppdxTable[1] without colliding with 第一の二 or 第十一
+  for (const part of ['別表第一', '別表第1', '別表1', '別表第一（第二条関係）']) {
+    expectJsonResult(await runToolContract(law, { ...query, part }), {
+      found: true,
+      selection: { selector: `${root}/AppdxTable[1]` },
+    });
+  }
+  expectJsonResult(await runToolContract(law, { ...query, part: '別表第1の2' }), {
+    found: true,
+    selection: { selector: `${root}/AppdxTable[2]` },
+  });
+  expectJsonResult(await runToolContract(law, { ...query, part: '別表第11' }), {
+    found: true,
+    selection: { selector: `${root}/AppdxTable[3]` },
+  });
+
+  // Wrong parenthetical suffix does not match
+  expectJsonResult(await runToolContract(law, { ...query, part: '別表第一（第九条関係）' }), {
+    found: false,
+  });
+
+  // 別記様式 with Arabic, kanji, or 第-prefixed numerals
+  for (const part of ['別記様式1', '別記様式一', '別記様式第一', '別記様式第1']) {
+    expectJsonResult(await runToolContract(law, { ...query, part }), {
+      found: true,
+      selection: { selector: `${root}/AppdxStyle[1]` },
+    });
+  }
+  for (const part of ['別記様式2', '別記様式第二']) {
+    expectJsonResult(await runToolContract(law, { ...query, part }), {
+      found: true,
+      selection: { selector: `${root}/AppdxStyle[2]` },
+    });
+  }
+
+  // Sibling appendix families: 別図, 別紙, 附表, 附図, 様式, 附則別表, 附則様式
+  for (const [part, selector] of [
+    ['別図第一', `${root}/AppdxFig[1]`],
+    ['別紙1', `${root}/AppdxNote[1]`],
+    ['附表1', `${root}/AppdxStyle[3]`],
+    ['附図第1', `${root}/AppdxFig[2]`],
+    ['様式1号', `${root}/AppdxStyle[4]`],
+    ['附則別表1', `${root}/SupplProvision[1]/SupplProvisionAppdxTable[1]`],
+    ['附則様式第1', `${root}/SupplProvision[1]/SupplProvisionAppdxStyle[1]`],
+  ] as const) {
+    expectJsonResult(await runToolContract(law, { ...query, part }), {
+      found: true,
+      selection: { selector },
+    });
+  }
+
+  // Non-関係 descriptive suffix still requires full label (#12 preservation)
+  expectJsonResult(await runToolContract(law, { ...query, part: '別記第十二の二' }), {
+    found: false,
+  });
+
+  // Exact full-label match beats （…関係） suffix fallback; multiple （…関係） matches return candidate_selectors
+  const tieLawId = '501AC0000000012';
+  const tieRev = revisionId(tieLawId, '20261101');
+  const tieMeta = wireLaw(tieLawId, 'Act', '新制度法');
+  const tieRevisionInfo = { ...tieMeta.revision_info, law_revision_id: tieRev };
+  stubFetch((url) => {
+    if (url.pathname === `/api/2/law_revisions/${tieLawId}`) {
+      return Response.json({ law_info: tieMeta.law_info, revisions: [tieRevisionInfo] });
+    }
+    return Response.json({
+      ...tieMeta,
+      revision_info: tieRevisionInfo,
+      law_full_text: Buffer.from(
+        `<Law><LawNum>${tieMeta.law_info.law_num}</LawNum><LawBody>` +
+          `<MainProvision/>` +
+          `<AppdxTable><AppdxTableTitle>別表第一</AppdxTableTitle></AppdxTable>` +
+          `<AppdxTable><AppdxTableTitle>別表第一（第二条関係）</AppdxTableTitle></AppdxTable>` +
+          `<AppdxTable><AppdxTableTitle>別表第二（第三条関係）</AppdxTableTitle></AppdxTable>` +
+          `<AppdxTable><AppdxTableTitle>別表第二（第四条関係）</AppdxTableTitle></AppdxTable>` +
+          `<AppdxTable><AppdxTableTitle>別表第三（${'（'.repeat(5_000)}第二条関係）</AppdxTableTitle></AppdxTable>` +
+          `</LawBody></Law>`,
+      ).toString('base64'),
+    });
+  });
+  const tieQuery = { law_revision_id: tieRev };
+  expectJsonResult(await runToolContract(law, { ...tieQuery, part: '別表第1' }), {
+    found: true,
+    selection: { selector: `${root}/AppdxTable[1]` },
+  });
+  expectJsonResult(await runToolContract(law, { ...tieQuery, part: '別表第一（第二条関係）' }), {
+    found: true,
+    selection: { selector: `${root}/AppdxTable[2]` },
+  });
+  expectJsonResult(await runToolContract(law, { ...tieQuery, part: '別表第2' }), {
+    found: false,
+    candidate_selectors: [`${root}/AppdxTable[3]`, `${root}/AppdxTable[4]`],
+  });
+  const start = performance.now();
+  expectJsonResult(await runToolContract(law, { ...tieQuery, part: '別表第3' }), {
+    found: false,
+  });
+  expect(performance.now() - start).toBeLessThan(100);
+});
+
+it('omits revision-wide attachments by default, reports attachments_count, and never attaches them on part misses (#53)', async () => {
+  const metadata = wireLaw(lawId, 'Act', '標識命令');
+  const attachedFiles = [
+    { src: './pict/sign-1.jpg', law_revision_id: revision, updated: '2026-01-01T00:00:00+09:00' },
+    { src: './pict/sign-2.jpg', law_revision_id: revision, updated: '2026-01-01T00:00:00+09:00' },
+  ];
+  stubFetch((url) => {
+    if (url.pathname === `/api/2/law_revisions/${lawId}`) {
+      return Response.json({
+        law_info: metadata.law_info,
+        revisions: [metadata.revision_info],
+      });
+    }
+    return Response.json({
+      ...metadata,
+      law_full_text: Buffer.from(
+        `<Law><LawNum>${metadata.law_info.law_num}</LawNum><LawBody>` +
+          `<EnactStatement>ここに制定する。</EnactStatement>` +
+          `<MainProvision><Article Num="1"><ArticleTitle>第一条</ArticleTitle><Paragraph Num="1"><ParagraphSentence><Sentence>図を参照。</Sentence></ParagraphSentence><FigStruct><Fig src="./pict/sign-1.jpg"/></FigStruct></Paragraph></Article></MainProvision>` +
+          `</LawBody></Law>`,
+      ).toString('base64'),
+      attached_files_info: { attached_files: attachedFiles },
+    });
+  });
+
+  // Default outline omits attachments and reports attachments_count
+  const outlineDefault = await runToolContract(law, query);
+  expectJsonResult(outlineDefault, { found: true, attachments_count: 2 });
+  expect(outlineDefault.structuredContent).not.toHaveProperty('attachments');
+
+  // Default text read omits law-wide attachments while keeping per-unit figures
+  const textDefault = await runToolContract(law, { ...query, part: '本則' });
+  expectJsonResult(textDefault, {
+    found: true,
+    attachments_count: 2,
+    units: [{ figures: [{ src: './pict/sign-1.jpg' }] }],
+  });
+  expect(textDefault.structuredContent).not.toHaveProperty('attachments');
+
+  // Opt-in include_attachments: true returns the full revision-wide list on resolved outline and text
+  const textWithAttachments = await runToolContract(law, {
+    ...query,
+    part: '制定文',
+    include_attachments: true,
+  });
+  expectJsonResult(textWithAttachments, {
+    found: true,
+    attachments_count: 2,
+    attachments: [{ src: './pict/sign-1.jpg' }, { src: './pict/sign-2.jpg' }],
+    units: [{ figures: [] }],
+  });
+
+  // Part miss NEVER includes attachments even when include_attachments: true
+  const missWithFlag = await runToolContract(law, {
+    ...query,
+    part: '別表第999',
+    include_attachments: true,
+  });
+  expectJsonResult(missWithFlag, { found: false, attachments_count: 2 });
+  expect(missWithFlag.structuredContent).not.toHaveProperty('attachments');
+});

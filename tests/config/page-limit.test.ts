@@ -6,10 +6,11 @@ import { z } from '@cyanheads/mcp-ts-core';
 import { createMockContext } from '@cyanheads/mcp-ts-core/testing';
 import { afterEach, expect, it, vi } from 'vitest';
 import { loadServerConfig } from '@/config/server-config.js';
+import { compareRevisions } from '@/mcp-server/tools/definitions/compare-revisions.tool.js';
 import { getLaw } from '@/mcp-server/tools/definitions/get-law.tool.js';
 import { searchLaws } from '@/mcp-server/tools/definitions/search-laws.tool.js';
 import { searchText } from '@/mcp-server/tools/definitions/search-text.tool.js';
-import { pageLimit } from '@/services/page-limit.js';
+import { optionalPageLimit, pageLimit } from '@/services/page-limit.js';
 
 const limits = [
   [searchLaws, 1000],
@@ -71,5 +72,37 @@ it('logs exactly one reduction and leaves an exact request alone', () => {
     requested: 1e20,
     applied: 150,
     units: 'entries',
+  });
+});
+
+it('supports optional page limits whose default depends on another flag (jplaw_compare_revisions)', () => {
+  const field = compareRevisions.input.shape.limit;
+  expect(field.parse(undefined)).toBeUndefined();
+  expect(field.parse(10)).toBe(10);
+  expect(field.parse(200)).toBe(200);
+  for (const invalid of [0, -1, 1.5]) {
+    expect(field.safeParse(invalid).success).toBe(false);
+  }
+  const openSchema = JSON.parse(JSON.stringify(z.toJSONSchema(field, { io: 'input' })));
+  expect(openSchema).toMatchObject({ type: 'integer', minimum: 1 });
+  expect(openSchema).not.toHaveProperty('maximum');
+  expect(openSchema).not.toHaveProperty('default');
+
+  vi.stubEnv('JPLAW_CLAMP_LIMITS', 'false');
+  loadServerConfig();
+  expect(z.toJSONSchema(field, { io: 'input' })).toMatchObject({
+    type: 'integer',
+    minimum: 1,
+    maximum: 100,
+  });
+  expect(field.safeParse(101).success).toBe(false);
+
+  const ctx = createMockContext();
+  const policy = optionalPageLimit(100, 'changed items', 'Defaults to 10 or 25.');
+  expect(policy.apply(undefined, 10, ctx)).toEqual({ limit: 10 });
+  expect(policy.apply(undefined, 25, ctx)).toEqual({ limit: 25 });
+  expect(policy.apply(120, 25, ctx)).toEqual({
+    limit: 100,
+    notice: 'Requested limit 120 reduced to 100.',
   });
 });
