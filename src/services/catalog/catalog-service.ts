@@ -434,12 +434,19 @@ type ConfirmedAmendment = Omit<AmendingAct, 'guidance'> & {
   amendment_promulgate_date?: string;
 };
 
-type Confirmation<T> = { status: 'hit'; amendment: T } | { status: 'miss' } | { status: 'failed' };
+type Confirmation<T> =
+  | { status: 'hit'; amendment: T }
+  | { status: 'miss' }
+  | { status: 'failed' }
+  | { status: 'budget_exceeded' };
 
 type ProbeOutcome = Confirmation<ConfirmedAmendment>;
 
 /** Per-batch deduplication cache for amending-Act candidate ID probes. */
 export type AmendmentProbeCache = Map<string, Promise<ProbeOutcome>>;
+
+/** Eager or lazily initialized batch budget signal for amending-Act probes. */
+export type AmendmentBudget = AbortSignal | (() => AbortSignal);
 
 const amendmentProbeTimeoutMs = 5_000;
 /** Shared per-batch confirmation budget for amending-Act probes in jplaw_lookup_citation. */
@@ -454,7 +461,7 @@ async function probeAmendmentCandidate(
   budgetSignal?: AbortSignal,
 ): Promise<ProbeOutcome> {
   callerSignal.throwIfAborted();
-  if (budgetSignal?.aborted) return { status: 'failed' };
+  if (budgetSignal?.aborted) return { status: 'budget_exceeded' };
   const probeSignal = AbortSignal.any([
     callerSignal,
     ...(budgetSignal ? [budgetSignal] : []),
@@ -507,10 +514,11 @@ function cachedProbe(
   candidateId: string,
   callerSignal: AbortSignal,
   cache?: AmendmentProbeCache,
-  budgetSignal?: AbortSignal,
+  budget?: AmendmentBudget,
 ): Promise<ProbeOutcome> {
   const existing = cache?.get(candidateId);
   if (existing) return existing;
+  const budgetSignal = typeof budget === 'function' ? budget() : budget;
   const pending = probeAmendmentCandidate(candidateId, callerSignal, budgetSignal);
   cache?.set(candidateId, pending);
   return pending;
@@ -526,12 +534,12 @@ export async function confirmAmendingActId(
   lawId: string,
   callerSignal: AbortSignal,
   cache: AmendmentProbeCache,
-  budgetSignal: AbortSignal,
+  budget: AmendmentBudget,
 ): Promise<Confirmation<AmendingAct>> {
   callerSignal.throwIfAborted();
   // e-Gov uses AC for the published Act number, regardless of bill origin.
   if (!/^\d{3}AC\d{10}$/.test(lawId)) return { status: 'miss' };
-  const outcome = await cachedProbe(lawId, callerSignal, cache, budgetSignal);
+  const outcome = await cachedProbe(lawId, callerSignal, cache, budget);
   callerSignal.throwIfAborted();
   if (outcome.status === 'hit') {
     return { status: 'hit', amendment: amendingAct(outcome.amendment) };
@@ -542,13 +550,14 @@ export async function confirmAmendingActId(
 /**
  * Confirm whether an unmatched whole-citation Act number identifies an amending Act on e-Gov.
  * Only a unique match across eras resolves. A necessary probe that cannot complete yields
- * failed, but cached evidence remains valid after the batch deadline. Caller aborts propagate.
+ * failed (or budget_exceeded when skipped after batch expiry), while cached evidence remains
+ * valid after the batch deadline. Caller aborts propagate.
  */
 export async function confirmAmendingAct(
   selector: string,
   callerSignal: AbortSignal,
   cache?: AmendmentProbeCache,
-  budgetSignal?: AbortSignal,
+  budget?: AmendmentBudget,
 ): Promise<Confirmation<AmendingAct>> {
   callerSignal.throwIfAborted();
   const candidates = amendingActCandidates(selector);
@@ -558,9 +567,9 @@ export async function confirmAmendingAct(
   for (const eraGroup of candidates.eraGroups) {
     for (const candidateId of eraGroup) {
       callerSignal.throwIfAborted();
-      const outcome = await cachedProbe(candidateId, callerSignal, cache, budgetSignal);
+      const outcome = await cachedProbe(candidateId, callerSignal, cache, budget);
       callerSignal.throwIfAborted();
-      if (outcome.status === 'failed') return outcome;
+      if (outcome.status === 'failed' || outcome.status === 'budget_exceeded') return outcome;
       if (outcome.status === 'miss') continue;
       if (candidates.date) {
         const date = outcome.amendment.amendment_promulgate_date;

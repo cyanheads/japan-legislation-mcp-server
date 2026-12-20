@@ -2305,6 +2305,8 @@ it('keeps required ID query rejections, unexpected failures and caller cancellat
 });
 
 const retryAmendment = 'e-Gov could not complete amending Act confirmation. Retry this citation.';
+const retryAmendmentBudget =
+  'Amending Act confirmation reached the batch time budget before this citation was checked. Retry this citation.';
 const retryHistory =
   'e-Gov could not confirm this law ID in revision history. Retry this citation.';
 
@@ -2394,7 +2396,7 @@ it('uses completed amendment probes after expiry, requiring evidence for every r
     amendment: { amendment_law_id: '508AC0000000060' },
   });
   expect(await confirmAmendingAct('2019年法律第2号', caller, cache, expired)).toEqual({
-    status: 'failed',
+    status: 'budget_exceeded',
   });
   expect(requests).toHaveLength(2);
 });
@@ -2412,8 +2414,8 @@ it('gives the same retry guidance for uncached Act numbers and IDs after expiry,
   const citations = ['令和8年法律第60号', '508AC0000000060', '令和8年政令第60号'];
   expectSuccess(await runToolContract(lookup, { citations }), {
     results: [
-      { citation: citations[0], found: false, guidance: retryAmendment },
-      { citation: citations[1], found: false, guidance: retryAmendment },
+      { citation: citations[0], found: false, guidance: retryAmendmentBudget },
+      { citation: citations[1], found: false, guidance: retryAmendmentBudget },
       { citation: citations[2], found: false, guidance: expect.stringContaining('law_numbers') },
     ],
   });
@@ -2889,9 +2891,14 @@ it('degrades amending-Act probes best-effort across upstream failures, enforces 
   const parsedBudget = lookup.output.parse(budgetRes.structuredContent);
   expect(parsedBudget.results).toHaveLength(25);
   expect(parsedBudget.results.every((item) => !item.found && !item.amending_act)).toBe(true);
-  expectSuccess(budgetRes, {
-    results: unknown25.map((citation) => ({ citation, guidance: retryAmendment })),
-  });
+  // Early citations sent probes that failed/timed out (blaming e-Gov); later citations skipped after budget expiry must not blame e-Gov.
+  expect(parsedBudget.results.some((item) => item.guidance === retryAmendment)).toBe(true);
+  expect(parsedBudget.results.some((item) => item.guidance === retryAmendmentBudget)).toBe(true);
+  expect(
+    parsedBudget.results.every(
+      (item) => item.guidance === retryAmendment || item.guidance === retryAmendmentBudget,
+    ),
+  ).toBe(true);
   const budgetProbeIds = budgetRequests
     .map((url) => url.searchParams.get('amendment_law_id'))
     .filter((id): id is string => id !== null);
@@ -2974,4 +2981,60 @@ it('degrades amending-Act probes best-effort across upstream failures, enforces 
     );
     expect(aborted.isError).toBe(true);
   }
+});
+
+it('starts the amending-Act confirmation budget lazily after cold catalog load and distinguishes local budget expiry from e-Gov failure (#50)', async () => {
+  vi.useFakeTimers();
+  const timeoutSpies: number[] = [];
+  vi.spyOn(AbortSignal, 'timeout').mockImplementation((ms) => {
+    timeoutSpies.push(ms);
+    const controller = new AbortController();
+    setTimeout(
+      () => controller.abort(new DOMException('The operation timed out.', 'TimeoutError')),
+      ms,
+    );
+    return controller.signal;
+  });
+
+  // 1. Cold catalog takes 16s (> 15s amending-Act budget). The probe must still run and succeed.
+  const { requests } = routeEgovFetch((url) => {
+    if (url.pathname === '/api/2/laws' && !url.searchParams.get('amendment_law_id')) {
+      return new Promise<Response>((resolve) => {
+        setTimeout(() => resolve(catalog([first, second])), 16_000);
+      });
+    }
+    if (url.searchParams.get('amendment_law_id') === '508AC0000000060') {
+      return Response.json(capturedAmendment508_60);
+    }
+    return catalog([]);
+  });
+
+  const pending = runToolContract(lookup, { citations: ['令和8年法律第60号'] });
+  await vi.advanceTimersByTimeAsync(16_500);
+  const coldResult = await pending;
+  expectSuccess(coldResult, {
+    results: [
+      {
+        citation: '令和8年法律第60号',
+        found: false,
+        amending_act: {
+          amendment_law_id: '508AC0000000060',
+          amendment_law_num: '令和八年法律第六十号',
+        },
+      },
+    ],
+  });
+  expect(
+    requests.filter((u) => u.searchParams.get('amendment_law_id') === '508AC0000000060'),
+  ).toHaveLength(1);
+
+  // 2. A batch with only catalog hits never starts the 15s amending-Act confirmation budget.
+  timeoutSpies.length = 0;
+  expectSuccess(await runToolContract(lookup, { citations: ['新制度法'] }), {
+    results: [{ citation: '新制度法', found: true, law: { law_id: secondId } }],
+  });
+  expect(timeoutSpies).not.toContain(15_000);
+
+  vi.restoreAllMocks();
+  vi.useRealTimers();
 });

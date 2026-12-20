@@ -73,6 +73,26 @@ export function parseLawNumber(value: string) {
   };
 }
 
+/**
+ * Split a citation of the form `タイトル（法令番号）` or `タイトル(法令番号)` in linear time.
+ * Returns undefined when the trailing parenthetical is missing, unbalanced, or not a law number.
+ */
+export function splitParenthesizedLawNumber(
+  value: string,
+): { title: string; numberText: string } | undefined {
+  const trimmed = value.trim();
+  if (trimmed.length < 4) return undefined;
+  const close = trimmed[trimmed.length - 1];
+  const open = close === '）' ? '（' : close === ')' ? '(' : undefined;
+  if (!open) return undefined;
+  const openIndex = trimmed.lastIndexOf(open);
+  if (openIndex <= 0) return undefined;
+  const numberText = trimmed.slice(openIndex + 1, -1).trim();
+  const title = trimmed.slice(0, openIndex).trim();
+  if (!title || !numberText || /[()（）]/u.test(numberText)) return undefined;
+  return parseLawNumber(numberText) ? { title, numberText } : undefined;
+}
+
 const actBillOrigins = ['0000000', '1000000', '0100000'] as const;
 const actSerialPattern = /^[1-9]\d{0,2}$/u;
 

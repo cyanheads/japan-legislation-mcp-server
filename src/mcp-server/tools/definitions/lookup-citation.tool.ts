@@ -7,6 +7,7 @@ import { tool, z } from '@cyanheads/mcp-ts-core';
 import { JsonRpcErrorCode, McpError } from '@cyanheads/mcp-ts-core/errors';
 
 import {
+  type AmendmentBudget,
   type AmendmentProbeCache,
   amendingActSchema,
   amendmentBatchBudgetMs,
@@ -15,7 +16,9 @@ import {
   resolve,
   revisions,
 } from '@/services/catalog/catalog-service.js';
-import { attribution, lawIdentitySchema } from '@/services/egov/types.js';
+import { foldLawName } from '@/services/catalog/fold-law-name.js';
+import { splitParenthesizedLawNumber } from '@/services/catalog/law-number.js';
+import { attribution, type LawIdentity, lawIdentitySchema } from '@/services/egov/types.js';
 import {
   citationAddresses,
   type ProvisionAddress,
@@ -53,16 +56,169 @@ const resultSchema = z.object({
     .describe(
       'Sub-item marker or clause qualifier preserved from the citation (for example イ, （１）, ただし書, 本文, 前段, or 各号). Not passed to jplaw_get_provision.',
     ),
+  notice: z
+    .string()
+    .optional()
+    .describe(
+      'Additional context for this citation, such as a renamed law’s current title when resolved by its parenthesized law number.',
+    ),
   guidance: z
     .string()
     .optional()
     .describe(
-      'How to retry an unavailable confirmation, resolve a miss or verify a parsed address.',
+      'How to retry an unavailable confirmation, resolve a miss or conflict, or verify a parsed address.',
     ),
 });
 const batchSize = 25;
 const citationsSchema = z.array(z.string());
 const retryAmendment = 'e-Gov could not complete amending Act confirmation. Retry this citation.';
+const retryAmendmentBudget =
+  'Amending Act confirmation reached the batch time budget before this citation was checked. Retry this citation.';
+
+type AddressParts = {
+  address?: ProvisionAddress;
+  provision?: string;
+  qualifier?: string;
+};
+
+function addressGuidance(address?: ProvisionAddress, qualifier?: string) {
+  if (!address) return;
+  return qualifier
+    ? 'Call jplaw_get_provision with provision to verify the enclosing address in the intended revision and locate the qualifier in its text.'
+    : 'Call jplaw_get_provision to verify that this address exists in the intended revision.';
+}
+
+function titleMatchesLaw(title: string, law: LawIdentity): boolean {
+  if (law.law_title === title || law.abbreviations?.includes(title)) return true;
+  const folded = foldLawName(title);
+  return (
+    foldLawName(law.law_title) === folded ||
+    (law.abbreviations?.some((abbr) => foldLawName(abbr) === folded) ?? false)
+  );
+}
+
+function titleMatchesText(title: string, target: string | undefined): boolean {
+  if (!target) return false;
+  return title === target || foldLawName(title) === foldLawName(target);
+}
+
+function formatLawRef(law: LawIdentity): string {
+  return `${law.law_title} (${law.law_id})`;
+}
+
+async function resolveParenthesized(
+  citation: string,
+  title: string,
+  numberText: string,
+  parts: AddressParts,
+  signal: AbortSignal,
+  amendmentCache: AmendmentProbeCache,
+  amendmentBudget: AmendmentBudget,
+): Promise<z.infer<typeof resultSchema> | undefined> {
+  const numResolution = await resolve(numberText, signal);
+  if (numResolution.found && numResolution.law) {
+    const law = numResolution.law;
+    const guidance = addressGuidance(parts.address, parts.qualifier);
+    if (titleMatchesLaw(title, law)) {
+      return {
+        citation,
+        found: true,
+        law,
+        matched_form: 'law_num',
+        ...(parts.address && { address: parts.address }),
+        ...(parts.provision && { provision: parts.provision }),
+        ...(parts.qualifier && { qualifier: parts.qualifier }),
+        ...(guidance && { guidance }),
+      };
+    }
+    const titleResolution = await resolve(title, signal);
+    if (titleResolution.found && titleResolution.law_id !== law.law_id) {
+      const titleRef = titleResolution.law
+        ? formatLawRef(titleResolution.law)
+        : titleResolution.law_id;
+      return {
+        citation,
+        found: false,
+        guidance: `Title resolves to ${titleRef}, while law number resolves to ${formatLawRef(law)}. Verify the citation and pass the intended law_id or law number.`,
+      };
+    }
+    if (!titleResolution.found && titleResolution.candidates?.length) {
+      const candidateRefs = titleResolution.candidates.map(formatLawRef).join(', ');
+      return {
+        citation,
+        found: false,
+        guidance: `Title matches ${candidateRefs}, while law number resolves to ${formatLawRef(law)}. Verify the citation and pass the intended law_id or law number.`,
+      };
+    }
+    return {
+      citation,
+      found: true,
+      law,
+      matched_form: 'law_num',
+      ...(parts.address && { address: parts.address }),
+      ...(parts.provision && { provision: parts.provision }),
+      ...(parts.qualifier && { qualifier: parts.qualifier }),
+      notice: `Cited title "${title}" did not match the catalog; resolved by law number to current title "${law.law_title}" (${law.law_id}).`,
+      ...(guidance && { guidance }),
+    };
+  }
+  if (!numResolution.found && numResolution.candidates?.length) {
+    return {
+      citation,
+      ...numResolution,
+      ambiguous: true,
+      ...(parts.address && { address: parts.address }),
+      ...(parts.provision && { provision: parts.provision }),
+      ...(parts.qualifier && { qualifier: parts.qualifier }),
+    };
+  }
+  if (!parts.address) {
+    const outcome = await confirmAmendingAct(numberText, signal, amendmentCache, amendmentBudget);
+    if (outcome.status === 'hit') {
+      const amendment = outcome.amendment;
+      if (titleMatchesText(title, amendment.amendment_law_title)) {
+        return { citation, found: false, amending_act: amendment };
+      }
+      const titleResolution = await resolve(title, signal);
+      const amendmentRef = amendment.amendment_law_title
+        ? `${amendment.amendment_law_title} (${amendment.amendment_law_id})`
+        : amendment.amendment_law_id;
+      if (titleResolution.found) {
+        const titleRef = titleResolution.law
+          ? formatLawRef(titleResolution.law)
+          : titleResolution.law_id;
+        return {
+          citation,
+          found: false,
+          guidance: `Title resolves to ${titleRef}, while law number identifies amending Act ${amendmentRef}. Verify the citation and pass the intended law_id or amendment_law_id.`,
+        };
+      }
+      if (titleResolution.candidates?.length) {
+        const candidateRefs = titleResolution.candidates.map(formatLawRef).join(', ');
+        return {
+          citation,
+          found: false,
+          guidance: `Title matches ${candidateRefs}, while law number identifies amending Act ${amendmentRef}. Verify the citation and pass the intended law_id or amendment_law_id.`,
+        };
+      }
+      return {
+        citation,
+        found: false,
+        amending_act: amendment,
+        ...(amendment.amendment_law_title && {
+          notice: `Cited title "${title}" did not match the catalog; confirmed by law number as amending Act "${amendment.amendment_law_title}" (${amendment.amendment_law_id}).`,
+        }),
+      };
+    }
+    if (outcome.status === 'failed') {
+      return { citation, found: false, guidance: retryAmendment };
+    }
+    if (outcome.status === 'budget_exceeded') {
+      return { citation, found: false, guidance: retryAmendmentBudget };
+    }
+  }
+  return undefined;
+}
 
 function historyUnavailable(error: unknown): boolean {
   if (error instanceof Error && error.name === 'TimeoutError') return true;
@@ -81,7 +237,7 @@ async function lookup(
   citation: string,
   signal: AbortSignal,
   amendmentCache: AmendmentProbeCache,
-  amendmentBudget: AbortSignal,
+  amendmentBudget: AmendmentBudget,
 ): Promise<z.infer<typeof resultSchema>> {
   const exact = citation.trim();
   let resolution = await resolve(exact, signal);
@@ -90,7 +246,8 @@ async function lookup(
   let qualifier: string | undefined;
 
   if (!resolution.found && !resolution.candidates) {
-    for (const match of citationAddresses(exact)) {
+    const addressMatches = citationAddresses(exact);
+    for (const match of addressMatches) {
       const selector = exact.slice(0, match.index).trim();
       if (!selector) continue;
       const selected = await resolve(selector, signal);
@@ -102,6 +259,42 @@ async function lookup(
       resolution = selected;
       break;
     }
+
+    if (!resolution.found && !resolution.candidates) {
+      for (const match of addressMatches) {
+        const selector = exact.slice(0, match.index).trim();
+        const split = selector ? splitParenthesizedLawNumber(selector) : undefined;
+        if (!split) continue;
+        const resolved = await resolveParenthesized(
+          citation,
+          split.title,
+          split.numberText,
+          {
+            address: match.address,
+            provision: match.provision,
+            ...(match.qualifier && { qualifier: match.qualifier }),
+          },
+          signal,
+          amendmentCache,
+          amendmentBudget,
+        );
+        if (resolved) return resolved;
+      }
+
+      const splitWhole = splitParenthesizedLawNumber(exact);
+      if (splitWhole) {
+        const resolved = await resolveParenthesized(
+          citation,
+          splitWhole.title,
+          splitWhole.numberText,
+          {},
+          signal,
+          amendmentCache,
+          amendmentBudget,
+        );
+        if (resolved) return resolved;
+      }
+    }
   }
 
   if (!resolution.found) {
@@ -112,6 +305,9 @@ async function lookup(
       }
       if (outcome.status === 'failed') {
         return { citation, found: false, guidance: retryAmendment };
+      }
+      if (outcome.status === 'budget_exceeded') {
+        return { citation, found: false, guidance: retryAmendmentBudget };
       }
     }
     return {
@@ -152,6 +348,9 @@ async function lookup(
         if (outcome.status === 'failed') {
           return { citation, found: false, guidance: retryAmendment };
         }
+        if (outcome.status === 'budget_exceeded') {
+          return { citation, found: false, guidance: retryAmendmentBudget };
+        }
       }
       return {
         citation,
@@ -162,6 +361,7 @@ async function lookup(
     }
     law = confirmed.law;
   }
+  const guidance = addressGuidance(address, qualifier);
   return {
     citation,
     found: true,
@@ -170,11 +370,7 @@ async function lookup(
     ...(address && { address }),
     ...(provision && { provision }),
     ...(qualifier && { qualifier }),
-    ...(address && {
-      guidance: qualifier
-        ? 'Call jplaw_get_provision with provision to verify the enclosing address in the intended revision and locate the qualifier in its text.'
-        : 'Call jplaw_get_provision to verify that this address exists in the intended revision.',
-    }),
+    ...(guidance && { guidance }),
   };
 }
 
@@ -182,13 +378,13 @@ async function lookup(
 export const lookupCitation = tool('jplaw_lookup_citation', {
   title: 'Look Up Japanese Law Citations',
   description:
-    'Resolve exact Japanese law titles, abbreviations, law IDs, and published numbers, optionally with a 条/項/号 address and sub-item or clause qualifier (イ, （１）, ただし書, 本文, 前段, 各号). Confirm unmatched whole-citation Act numbers or Act IDs as amending Acts in amending_act for jplaw_search_laws. Process 25 citations per call and return the rest in deferred. Accept era or Gregorian years and Arabic or kanji numerals. Call jplaw_get_provision to confirm the address in a revision.',
+    'Resolve exact Japanese law titles, abbreviations, law IDs, published numbers, and title-plus-parenthesized law numbers (法律名（法令番号） or 法律名(法令番号)), optionally with a 条/項/号 address and sub-item or clause qualifier (イ, （１）, ただし書, 本文, 前段, 各号). Confirm unmatched whole-citation Act numbers or Act IDs as amending Acts in amending_act for jplaw_search_laws. Process 25 citations per call and return the rest in deferred. Accept era or Gregorian years and Arabic or kanji numerals. Call jplaw_get_provision to confirm the address in a revision.',
   annotations: { readOnlyHint: true, idempotentHint: true, openWorldHint: true },
   input: z.object({
     citations: citationsSchema
       .min(1)
       .describe(
-        'Citations in caller order, for example 平成15年法律第57号 or 個人情報保護法第二十七条第一項.',
+        'Citations in caller order, for example 平成15年法律第57号, 個人情報保護法第二十七条第一項, or 著作権法（昭和45年法律第48号）.',
       ),
   }),
   output: z.object({
@@ -214,7 +410,9 @@ export const lookupCitation = tool('jplaw_lookup_citation', {
     const prefix = citations.slice(0, batchSize);
     const results: z.infer<typeof resultSchema>[] = [];
     const amendmentCache: AmendmentProbeCache = new Map();
-    const amendmentBudget = AbortSignal.timeout(amendmentBatchBudgetMs);
+    let amendmentBudgetSignal: AbortSignal | undefined;
+    const amendmentBudget: AmendmentBudget = () =>
+      (amendmentBudgetSignal ??= AbortSignal.timeout(amendmentBatchBudgetMs));
     const concurrency = 4;
     for (let start = 0; start < prefix.length; start += concurrency) {
       ctx.signal.throwIfAborted();
